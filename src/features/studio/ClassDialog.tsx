@@ -70,6 +70,7 @@ export function ClassDialog({
           <Input
             id="class-name"
             value={name}
+            maxLength={64}
             autoFocus
             onChange={(event) => setName(event.target.value)}
             placeholder="pallet"

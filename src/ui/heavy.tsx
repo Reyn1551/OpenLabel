@@ -16,6 +16,7 @@ import * as SelectPrimitive from '@radix-ui/react-select';
 import { Check, ChevronDown, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useId } from 'react';
+import { Button } from '@/ui/primitives';
 import { cn } from '@/lib/utils';
 
 /* ------------------------------------------------------------------- switch */
@@ -48,8 +49,8 @@ export function Switch({
         disabled={disabled}
         onCheckedChange={onChange}
         className={cn(
-          'relative h-6 w-11 shrink-0 rounded-full border border-[var(--border)] transition-colors',
-          checked ? 'bg-[var(--accent)]' : 'bg-[var(--surface-2)]',
+          'relative h-6 w-11 shrink-0 rounded-full border border-[var(--border-strong)] transition-colors',
+          checked ? 'border-transparent bg-[var(--accent)]' : 'bg-[var(--surface-2)]',
         )}
       >
         <SwitchPrimitive.Thumb
@@ -134,7 +135,7 @@ export function Select<T extends string>({
       <SelectPrimitive.Trigger
         aria-label={label}
         className={cn(
-          'inline-flex h-10 w-full min-w-0 items-center justify-between gap-2 overflow-hidden whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 text-sm',
+          'inline-flex h-10 w-full min-w-0 items-center justify-between gap-2 overflow-hidden whitespace-nowrap rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-sm',
           'data-[placeholder]:text-[var(--muted)]',
           className,
         )}
@@ -246,6 +247,53 @@ export function Dialog({
   );
 }
 
+export interface ConfirmDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  description: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  destructive?: boolean;
+  loading?: boolean;
+  onConfirm: () => void | Promise<void>;
+}
+
+export function ConfirmDialog({
+  open,
+  onOpenChange,
+  title,
+  description,
+  confirmLabel = 'Confirm',
+  cancelLabel = 'Cancel',
+  destructive = true,
+  loading,
+  onConfirm,
+}: ConfirmDialogProps) {
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={title}
+      description={description}
+      footer={
+        <>
+          <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={loading}>
+            {cancelLabel}
+          </Button>
+          <Button
+            variant={destructive ? 'danger' : 'primary'}
+            loading={loading}
+            onClick={() => void onConfirm()}
+          >
+            {confirmLabel}
+          </Button>
+        </>
+      }
+    />
+  );
+}
+
 /* --------------------------------------------------------------------- menu */
 
 export interface MenuItem {
@@ -302,7 +350,7 @@ export const TabsList = ({ children, label }: { children: ReactNode; label: stri
 export const TabsTrigger = ({ value, children }: { value: string; children: ReactNode }) => (
   <TabsPrimitive.Trigger
     value={value}
-    className="rounded-md px-3 py-1.5 text-[13px] font-medium text-[var(--muted)] data-[state=active]:bg-[var(--surface)] data-[state=active]:text-[var(--fg)] data-[state=active]:shadow-sm"
+    className="rounded-md px-3 py-1.5 text-[13px] font-medium capitalize text-[var(--muted)] data-[state=active]:bg-[var(--surface)] data-[state=active]:text-[var(--fg)] data-[state=active]:shadow-sm"
   >
     {children}
   </TabsPrimitive.Trigger>

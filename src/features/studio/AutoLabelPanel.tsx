@@ -31,6 +31,7 @@ export function AutoLabelPanel() {
   const predictUnlabeled = useStudio((state) => state.predictUnlabeled);
   const acceptPrediction = useStudio((state) => state.acceptPrediction);
   const acceptAllPredictions = useStudio((state) => state.acceptAllPredictions);
+  const discardPrediction = useStudio((state) => state.discardPrediction);
   const discardPredictions = useStudio((state) => state.discardPredictions);
   const cancelJob = useStudio((state) => state.cancelJob);
   const updateAutoLabel = useStudio((state) => state.updateAutoLabel);
@@ -266,8 +267,8 @@ export function AutoLabelPanel() {
                   <button
                     type="button"
                     className="rounded p-1 text-[var(--muted)] hover:bg-[var(--surface-2)]"
-                    aria-label={`${t('autolabel.rejectAll')} ${cls?.name ?? ''}`}
-                    onClick={() => selectedImageId && void discardPredictions(selectedImageId)}
+                    aria-label={`${t('autolabel.rejectOne')} ${cls?.name ?? ''}`}
+                    onClick={() => selectedImageId && discardPrediction(selectedImageId, index)}
                   >
                     <X className="size-4" aria-hidden />
                   </button>

@@ -18,6 +18,7 @@ const SHORTCUTS: { keys: string; action: string }[] = [
   { keys: '+ / −', action: 'Zoom in / out' },
   { keys: '0', action: 'Fit image to screen' },
   { keys: 'A / D', action: 'Previous / next image (or [ / ])' },
+  { keys: '\\', action: 'Toggle focus mode' },
   { keys: '?', action: 'This help' },
 ];
 

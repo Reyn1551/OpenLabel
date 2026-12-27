@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Tags, Trash2, Type } from 'lucide-react';
-import type { Annotation, ImageMeta, SplitName } from '@/core/types';
+import type { Annotation, ClassDef, ImageMeta, SplitName } from '@/core/types';
 import { useStudio } from '@/core/store';
-import { useT } from '@/ui/i18n';
-import { useToast } from '@/ui/i18n';
+import { useT, useToast } from '@/ui/i18n';
 import {
   Badge,
   Button,
@@ -11,15 +10,22 @@ import {
   Input,
   Textarea,
 } from '@/ui/primitives';
-import { Select, Tabs, TabsContent, TabsList, TabsTrigger } from '@/ui/heavy';
+import { ConfirmDialog, Select, Tabs, TabsContent, TabsList, TabsTrigger } from '@/ui/heavy';
 import { geometryLabel } from '@/core/geometry';
 import { formatDate } from '@/lib/utils';
 import { AutoLabelPanel } from './AutoLabelPanel';
-import { deleteImages } from '@/core/repo';
 import { findSimilarImages } from '@/core/health';
 import { useThumb } from './useThumb';
 
-export function InspectorPanel({ image }: { image: ImageMeta | null }) {
+export function InspectorPanel({
+  image,
+  tab: controlledTab,
+  onTabChange,
+}: {
+  image: ImageMeta | null;
+  tab?: string;
+  onTabChange?: (next: string) => void;
+}) {
   const { t } = useT();
   const { notify } = useToast();
   const project = useStudio((state) => state.project);
@@ -35,7 +41,7 @@ export function InspectorPanel({ image }: { image: ImageMeta | null }) {
   const setSplit = useStudio((state) => state.setSplit);
   const setTags = useStudio((state) => state.setTags);
   const setNote = useStudio((state) => state.setNote);
-  const refreshImages = useStudio((state) => state.refreshImages);
+  const deleteImage = useStudio((state) => state.deleteImage);
   const images = useStudio((state) => state.images);
   const selectImage = useStudio((state) => state.selectImage);
   const updateAnnotation = useStudio((state) => state.updateAnnotation);
@@ -44,7 +50,16 @@ export function InspectorPanel({ image }: { image: ImageMeta | null }) {
   const [newClass, setNewClass] = useState('');
   const [tagDraft, setTagDraft] = useState('');
   const [note, setNoteLocal] = useState(image?.note ?? '');
-  const [tab, setTab] = useState('annotations');
+  const [internalTab, setInternalTab] = useState('annotations');
+  const [confirmDeleteClass, setConfirmDeleteClass] = useState<ClassDef | null>(null);
+  const [confirmDeleteImage, setConfirmDeleteImage] = useState<ImageMeta | null>(null);
+  const [busyDelete, setBusyDelete] = useState(false);
+
+  const tab = controlledTab ?? internalTab;
+  const setTab = (next: string) => {
+    setInternalTab(next);
+    onTabChange?.(next);
+  };
 
   useEffect(() => {
     setNoteLocal(image?.note ?? '');
@@ -96,13 +111,13 @@ export function InspectorPanel({ image }: { image: ImageMeta | null }) {
               {t('studio.noAnnotations')}
             </p>
           ) : (
-            <ul className="space-y-1" aria-label={t('studio.annotationList')}>
+            <ul className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)]" aria-label={t('studio.annotationList')}>
               {list.map((annotation) => (
                 <AnnotationRow
                   key={annotation.id}
                   annotation={annotation}
                   className={classMap.get(annotation.classId)?.name ?? ''}
-                  color={classMap.get(annotation.classId)?.color ?? '#94a3b8'}
+                  color={classMap.get(annotation.classId)?.color ?? '#7f8a9e'}
                   selected={annotation.id === selectedAnnotationId}
                   onSelect={() => selectAnnotation(annotation.id)}
                   onDelete={() => void deleteAnnotation(annotation.id)}
@@ -116,9 +131,9 @@ export function InspectorPanel({ image }: { image: ImageMeta | null }) {
             <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
               {t('common.classes')} ({classes.length})
             </h3>
-            <ul className="space-y-1">
+            <ul className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)]">
               {classes.map((cls) => (
-                <li key={cls.id} className="flex items-center gap-2 rounded-md border border-[var(--border)] px-2 py-1">
+                <li key={cls.id} className="flex items-center gap-2 px-2 py-1.5">
                   <input
                     type="color"
                     value={cls.color}
@@ -132,15 +147,13 @@ export function InspectorPanel({ image }: { image: ImageMeta | null }) {
                     onChange={(event) => void updateClass(cls.id, { name: event.target.value })}
                     className="min-w-0 flex-1 bg-transparent text-xs outline-none"
                   />
-                  <span className="font-mono text-[10px] text-[var(--muted)]">
+                  <span className="font-mono text-[10px] tabular-nums text-[var(--muted)]">
                     {list.filter((a) => a.classId === cls.id).length}
                   </span>
                   <IconButton
                     label={`${t('common.delete')} ${cls.name}`}
                     size="sm"
-                    onClick={() => {
-                      if (window.confirm(t('studio.deleteClassConfirm'))) void deleteClass(cls.id);
-                    }}
+                    onClick={() => setConfirmDeleteClass(cls)}
                   >
                     <Trash2 className="size-3.5" aria-hidden />
                   </IconButton>
@@ -157,6 +170,7 @@ export function InspectorPanel({ image }: { image: ImageMeta | null }) {
             >
               <Input
                 value={newClass}
+                maxLength={64}
                 onChange={(event) => setNewClass(event.target.value)}
                 placeholder={t('studio.className')}
                 aria-label={t('studio.className')}
@@ -180,7 +194,7 @@ export function InspectorPanel({ image }: { image: ImageMeta | null }) {
                 <h2 className="truncate text-sm font-semibold" title={image.name}>
                   {image.name}
                 </h2>
-                <p className="font-mono text-[11px] text-[var(--muted)]">
+                <p className="font-mono text-[11px] tabular-nums text-[var(--muted)]">
                   {image.width}×{image.height} · {(image.bytes / 1024).toFixed(0)} KB
                 </p>
                 <p className="text-[11px] text-[var(--muted)]">{formatDate(image.createdAt)}</p>
@@ -221,6 +235,7 @@ export function InspectorPanel({ image }: { image: ImageMeta | null }) {
                 </div>
                 <Input
                   value={tagDraft}
+                  maxLength={40}
                   onChange={(event) => setTagDraft(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.key !== 'Enter') return;
@@ -240,6 +255,7 @@ export function InspectorPanel({ image }: { image: ImageMeta | null }) {
                 <span className="text-[13px] font-medium">{t('studio.note')}</span>
                 <Textarea
                   value={note}
+                  maxLength={2000}
                   onChange={(event) => setNoteLocal(event.target.value)}
                   onBlur={() => {
                     if (note !== image.note) void setNote(image.id, note);
@@ -263,13 +279,7 @@ export function InspectorPanel({ image }: { image: ImageMeta | null }) {
                 size="sm"
                 variant="danger"
                 icon={<Trash2 className="size-4" aria-hidden />}
-                onClick={() => {
-                  if (!window.confirm(`${t('common.delete')} ${image.name}?`)) return;
-                  void deleteImages(image.projectId, [image.id]).then(async () => {
-                    await refreshImages();
-                    notify({ title: `${image.name} ${t('common.delete').toLowerCase()}`, tone: 'info' });
-                  });
-                }}
+                onClick={() => setConfirmDeleteImage(image)}
               >
                 {t('common.delete')}
               </Button>
@@ -279,10 +289,50 @@ export function InspectorPanel({ image }: { image: ImageMeta | null }) {
           )}
         </TabsContent>
       </Tabs>
+
+      <ConfirmDialog
+        open={confirmDeleteClass !== null}
+        onOpenChange={(open) => !open && setConfirmDeleteClass(null)}
+        title={confirmDeleteClass ? `${t('common.delete')} ${confirmDeleteClass.name}` : t('common.delete')}
+        description={t('studio.deleteClassConfirm')}
+        confirmLabel={t('common.delete')}
+        cancelLabel={t('common.cancel')}
+        loading={busyDelete}
+        onConfirm={async () => {
+          if (!confirmDeleteClass) return;
+          setBusyDelete(true);
+          try {
+            await deleteClass(confirmDeleteClass.id);
+            setConfirmDeleteClass(null);
+          } finally {
+            setBusyDelete(false);
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmDeleteImage !== null}
+        onOpenChange={(open) => !open && setConfirmDeleteImage(null)}
+        title={t('common.delete')}
+        description={confirmDeleteImage ? `${t('common.delete')} ${confirmDeleteImage.name}?` : ''}
+        confirmLabel={t('common.delete')}
+        cancelLabel={t('common.cancel')}
+        loading={busyDelete}
+        onConfirm={async () => {
+          if (!confirmDeleteImage) return;
+          setBusyDelete(true);
+          try {
+            await deleteImage(confirmDeleteImage.id);
+            notify({ title: `${confirmDeleteImage.name} ${t('common.delete').toLowerCase()}`, tone: 'info' });
+            setConfirmDeleteImage(null);
+          } finally {
+            setBusyDelete(false);
+          }
+        }}
+      />
     </aside>
   );
 }
-
 
 /**
  * Numeric box editor.
@@ -317,10 +367,14 @@ function BoxGeometryEditor({
 
   const commit = (patch: Partial<typeof draft>) => {
     const next = { ...draft, ...patch };
-    const width = Math.max(2, Math.round(next.width));
-    const height = Math.max(2, Math.round(next.height));
-    const x = Math.round(next.x);
-    const y = Math.round(next.y);
+    const safeX = Number.isFinite(next.x) ? Math.round(next.x) : Math.round(geometry.x);
+    const safeY = Number.isFinite(next.y) ? Math.round(next.y) : Math.round(geometry.y);
+    const safeW = Number.isFinite(next.width) ? Math.max(2, Math.round(next.width)) : Math.max(2, Math.round(geometry.width));
+    const safeH = Number.isFinite(next.height) ? Math.max(2, Math.round(next.height)) : Math.max(2, Math.round(geometry.height));
+    const width = safeW;
+    const height = safeH;
+    const x = safeX;
+    const y = safeY;
     setDraft({ x, y, width, height });
     if (
       x === Math.round(geometry.x) &&
@@ -333,11 +387,7 @@ function BoxGeometryEditor({
     onCommit({ kind: 'bbox', x, y, width, height });
   };
 
-  const field = (
-    key: keyof typeof draft,
-    label: string,
-    min?: number,
-  ) => (
+  const field = (key: keyof typeof draft, label: string, min?: number) => (
     <label className="flex items-center gap-1.5 text-[11px] text-[var(--muted)]">
       <span className="w-3 shrink-0">{label}</span>
       <Input
@@ -360,7 +410,7 @@ function BoxGeometryEditor({
   );
 
   return (
-    <section aria-label={t('studio.boxGeometry')} className="mb-3 space-y-1.5 rounded-lg border border-[var(--border)] p-2">
+    <section aria-label={t('studio.boxGeometry')} className="mb-3 space-y-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/50 p-2">
       <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
         {t('studio.boxGeometry')}
       </h3>
@@ -394,8 +444,8 @@ function AnnotationRow({
   const { t } = useT();
   return (
     <li
-      className={`group flex items-center gap-2 rounded-md border px-2 py-1.5 text-xs ${
-        selected ? 'border-[var(--accent)] bg-[color-mix(in_oklab,var(--accent)_12%,transparent)]' : 'border-[var(--border)]'
+      className={`group flex items-center gap-1.5 px-2 py-1.5 text-xs transition-colors ${
+        selected ? 'bg-[var(--accent-subtle)] text-[var(--accent-subtle-fg)]' : 'hover:bg-[var(--surface-2)]'
       }`}
     >
       <button
@@ -407,8 +457,8 @@ function AnnotationRow({
       >
         <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: color }} aria-hidden />
         <span className="min-w-0 flex-1">
-          <span className="block truncate font-medium">{className || 'Unknown'}</span>
-          <span className="block truncate text-[10px] text-[var(--muted)]">
+          <span className="block truncate font-medium text-[var(--fg)]">{className || 'Unknown'}</span>
+          <span className="block truncate text-[10px] tabular-nums text-[var(--muted)]">
             {annotation.geometry.kind}
             {annotation.confidence !== undefined ? ` · ${Math.round(annotation.confidence * 100)}%` : ''}
             {annotation.source === 'auto' ? ' · auto' : ''}
@@ -429,6 +479,7 @@ function AnnotationRow({
     </li>
   );
 }
+
 function SimilarImages({
   imageId,
   images,
@@ -464,7 +515,7 @@ function SimilarThumb({ imageId, score, onSelect }: { imageId: string; score: nu
       title={`Similarity ${(score * 100).toFixed(0)}%`}
     >
       {url ? <img src={url} alt="" className="size-full object-cover" loading="lazy" /> : null}
-      <span className="absolute inset-x-0 bottom-0 bg-black/60 px-1 py-0.5 text-[10px] text-white">
+      <span className="absolute inset-x-0 bottom-0 bg-black/75 px-1 py-0.5 text-[10px] font-medium tabular-nums text-white">
         {(score * 100).toFixed(0)}%
       </span>
     </button>

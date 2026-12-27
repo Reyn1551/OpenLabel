@@ -19,6 +19,7 @@ import { useStudio, type Tool } from '@/core/store';
 import { IconButton } from '@/ui/primitives';
 import { Tooltip } from '@/ui/heavy';
 import { useT } from '@/ui/i18n';
+import { cn } from '@/lib/utils';
 import type { MessageKey } from '@/locales/en';
 
 const TOOLS: { tool: Tool; key: string; icon: typeof MousePointer2; label: MessageKey }[] = [
@@ -60,92 +61,102 @@ export function Toolbar({
   const canRedo = Boolean(history?.future.length);
 
   return (
-    <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-3 py-2">
-      <div role="toolbar" aria-label={t('studio.tools')} className="flex items-center gap-1">
+    <div className="inline-flex max-w-full flex-wrap items-center justify-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface)]/95 px-1.5 py-1 shadow-[var(--elev-2)] backdrop-blur-sm lg:flex-nowrap">
+      <div role="toolbar" aria-label={t('studio.tools')} className="flex shrink-0 items-center gap-0.5">
         {TOOLS.map((entry) => {
           const Icon = entry.icon;
           return (
             <Tooltip key={entry.tool} label={`${t(entry.label)} (${entry.key})`}>
               <IconButton
                 label={t(entry.label)}
+                size="sm"
                 active={tool === entry.tool}
                 onClick={() => setTool(entry.tool)}
                 aria-keyshortcuts={entry.key}
+                className="size-7"
               >
-                <Icon className="size-4" aria-hidden />
+                <Icon className="size-3.5" aria-hidden />
               </IconButton>
             </Tooltip>
           );
         })}
       </div>
 
-      <div className="mx-1 h-6 w-px bg-[var(--border)]" aria-hidden />
+      <div className="hidden h-4 w-px shrink-0 bg-[var(--border)] lg:block" aria-hidden />
 
       <div
         role="group"
         aria-label={t('studio.activeClass')}
-        className="flex max-w-full items-center gap-1 overflow-x-auto py-0.5"
+        className="flex flex-wrap items-center justify-center gap-1"
       >
-        {classes.map((cls, index) => (
-          <button
-            key={cls.id}
-            type="button"
-            aria-pressed={activeClassId === cls.id}
-            onClick={() => setActiveClass(cls.id)}
-            title={index < 9 ? `${cls.name} (${index + 1})` : cls.name}
-            className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors ${
-              activeClassId === cls.id
-                ? 'border-transparent text-[#0b0d12]'
-                : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--fg)] hover:border-[var(--muted)]'
-            }`}
-            style={activeClassId === cls.id ? { backgroundColor: cls.color } : undefined}
-          >
-            <span
-              aria-hidden
-              className="size-2 rounded-full"
-              style={{ backgroundColor: activeClassId === cls.id ? '#0b0d12' : cls.color }}
-            />
-            {cls.name}
-          </button>
-        ))}
-        <IconButton label={t('studio.addClass')} size="sm" onClick={onAddClass}>
-          <Plus className="size-4" aria-hidden />
+        {classes.map((cls, index) => {
+          const active = activeClassId === cls.id;
+          return (
+            <button
+              key={cls.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => setActiveClass(cls.id)}
+              title={index < 9 ? `${cls.name} (${index + 1})` : cls.name}
+              className={cn(
+                'inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-xs font-medium transition-[background-color,border-color,color] duration-150',
+                active
+                  ? 'border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--accent-subtle-fg)]'
+                  : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--fg)] hover:border-[var(--border-strong)]',
+              )}
+            >
+              <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ backgroundColor: cls.color }} />
+              {index < 9 ? (
+                <span className="font-mono text-[11px] opacity-75">{index + 1}</span>
+              ) : null}
+              <span>{cls.name}</span>
+            </button>
+          );
+        })}
+        <IconButton label={t('studio.addClass')} size="sm" className="size-7" onClick={onAddClass}>
+          <Plus className="size-3.5" aria-hidden />
         </IconButton>
       </div>
 
-      <div className="ml-auto flex items-center gap-1">
-        <IconButton label={t('studio.undo')} onClick={() => void undo()} disabled={!canUndo} aria-keyshortcuts="Control+Z">
-          <Undo2 className="size-4" aria-hidden />
+      <div className="hidden h-4 w-px shrink-0 bg-[var(--border)] lg:block" aria-hidden />
+
+      <div className="flex shrink-0 items-center gap-0.5">
+        <IconButton label={t('studio.undo')} size="sm" className="size-7" onClick={() => void undo()} disabled={!canUndo} aria-keyshortcuts="Control+Z">
+          <Undo2 className="size-3.5" aria-hidden />
         </IconButton>
         <IconButton
           label={t('studio.redo')}
+          size="sm"
+          className="size-7"
           onClick={() => void redo()}
           disabled={!canRedo}
           aria-keyshortcuts="Control+Shift+Z"
         >
-          <Redo2 className="size-4" aria-hidden />
+          <Redo2 className="size-3.5" aria-hidden />
         </IconButton>
-        <div className="mx-1 h-6 w-px bg-[var(--border)]" aria-hidden />
-        <IconButton label={t('studio.zoomOut')} onClick={() => setZoom(zoom / 1.25)} aria-keyshortcuts="-">
-          <ZoomOut className="size-4" aria-hidden />
+        <div className="mx-0.5 h-4 w-px bg-[var(--border)]" aria-hidden />
+        <IconButton label={t('studio.zoomOut')} size="sm" className="size-7" onClick={() => setZoom(zoom / 1.25)} aria-keyshortcuts="-">
+          <ZoomOut className="size-3.5" aria-hidden />
         </IconButton>
-        <span aria-live="off" className="w-12 text-center font-mono text-xs text-[var(--muted)]">
+        <span aria-live="off" className="w-10 text-center font-mono text-[11px] tabular-nums text-[var(--muted)]">
           {Math.round(zoom * 100)}%
         </span>
-        <IconButton label={t('studio.zoomIn')} onClick={() => setZoom(zoom * 1.25)} aria-keyshortcuts="+">
-          <ZoomIn className="size-4" aria-hidden />
+        <IconButton label={t('studio.zoomIn')} size="sm" className="size-7" onClick={() => setZoom(zoom * 1.25)} aria-keyshortcuts="+">
+          <ZoomIn className="size-3.5" aria-hidden />
         </IconButton>
-        <IconButton label={t('studio.zoomFit')} onClick={requestFit} aria-keyshortcuts="0">
-          <Maximize className="size-4" aria-hidden />
+        <IconButton label={t('studio.zoomFit')} size="sm" className="size-7" onClick={requestFit} aria-keyshortcuts="0">
+          <Maximize className="size-3.5" aria-hidden />
         </IconButton>
         <IconButton
           label={t('studio.deleteSelected')}
+          size="sm"
+          className="size-7"
           onClick={() => selectedAnnotationId && void deleteAnnotation(selectedAnnotationId)}
           disabled={!selectedAnnotationId}
         >
-          <Trash2 className="size-4" aria-hidden />
+          <Trash2 className="size-3.5" aria-hidden />
         </IconButton>
-        <IconButton label={t('studio.shortcuts')} onClick={onShowShortcuts} aria-keyshortcuts="?">
+        <IconButton label={t('studio.shortcuts')} size="sm" className="size-7" onClick={onShowShortcuts} aria-keyshortcuts="?">
           <span aria-hidden className="text-xs font-semibold">?</span>
         </IconButton>
       </div>

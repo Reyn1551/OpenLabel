@@ -15,13 +15,14 @@
  * keystroke.
  */
 import { lazy, Suspense, type ReactNode } from 'react';
-import type { DialogProps, MenuItem } from '@/ui/heavy';
+import type { ConfirmDialogProps, DialogProps, MenuItem } from '@/ui/heavy';
 
 const heavy = () => import('@/ui/heavy');
 
 const Menu = lazy(() => heavy().then((m) => ({ default: m.Menu })));
 const Tooltip = lazy(() => heavy().then((m) => ({ default: m.Tooltip })));
 const Dialog = lazy(() => heavy().then((m) => ({ default: m.Dialog })));
+const ConfirmDialog = lazy(() => heavy().then((m) => ({ default: m.ConfirmDialog })));
 
 export function LazyMenu({ trigger, items, label }: { trigger: ReactNode; items: MenuItem[]; label: string }) {
   return (
@@ -43,6 +44,14 @@ export function LazyDialog(props: DialogProps) {
   return (
     <Suspense fallback={null}>
       <Dialog {...props} />
+    </Suspense>
+  );
+}
+
+export function LazyConfirmDialog(props: ConfirmDialogProps) {
+  return (
+    <Suspense fallback={null}>
+      <ConfirmDialog {...props} />
     </Suspense>
   );
 }

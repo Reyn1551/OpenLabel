@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { getImageBlob, getImageThumb } from '@/core/repo';
+import { useStudio } from '@/core/store';
 
 /** Loads (and revokes) an object URL for one image thumbnail. */
 export function useThumb(imageId: string | null): string | null {
   const [url, setUrl] = useState<string | null>(null);
+  const blobRev = useStudio((state) => (imageId ? state.blobRevisions[imageId] ?? 0 : 0));
   useEffect(() => {
     let cancelled = false;
     let objectUrl: string | null = null;
@@ -18,7 +20,7 @@ export function useThumb(imageId: string | null): string | null {
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [imageId]);
+  }, [imageId, blobRev]);
   return url;
 }
 
@@ -29,6 +31,7 @@ export function useImageBitmap(imageId: string | null): { bitmap: ImageBitmap | 
     error: null,
   });
   const previous = useRef<ImageBitmap | null>(null);
+  const blobRev = useStudio((store) => (imageId ? store.blobRevisions[imageId] ?? 0 : 0));
 
   useEffect(() => {
     let cancelled = false;
@@ -53,7 +56,7 @@ export function useImageBitmap(imageId: string | null): { bitmap: ImageBitmap | 
     return () => {
       cancelled = true;
     };
-  }, [imageId]);
+  }, [imageId, blobRev]);
 
   // Close the superseded bitmap only after React stopped rendering it. Closing
   // inside the image effect's cleanup races the canvas draw and throws

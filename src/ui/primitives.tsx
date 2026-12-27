@@ -16,13 +16,13 @@ type ButtonSize = 'sm' | 'md' | 'lg';
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
   primary:
-    'bg-[var(--accent)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] active:brightness-95 border border-transparent shadow-[var(--elev-1)]',
+    'bg-[var(--accent)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] active:translate-y-px border border-transparent shadow-[var(--elev-1)]',
   secondary:
-    'bg-[var(--surface)] text-[var(--fg)] border border-[var(--border-strong)] hover:bg-[var(--surface-2)]',
-  ghost: 'bg-transparent text-[var(--fg)] border border-transparent hover:bg-[var(--surface-2)]',
-  danger: 'bg-[var(--error)] text-[var(--danger-fg)] border border-transparent hover:brightness-110',
+    'bg-[var(--surface)] text-[var(--fg)] border border-[var(--border-strong)] hover:bg-[var(--surface-2)] active:translate-y-px',
+  ghost: 'bg-transparent text-[var(--fg)] border border-transparent hover:bg-[var(--surface-2)] active:translate-y-px',
+  danger: 'bg-[var(--error)] text-[var(--danger-fg)] hover:bg-[var(--error-hover)] active:translate-y-px border border-transparent',
   success:
-    'bg-[var(--success-bg)] text-[var(--success)] border border-[color-mix(in_oklab,var(--success)_40%,transparent)] hover:brightness-105',
+    'bg-[var(--success-bg)] text-[var(--success)] hover:bg-[var(--success-hover)] active:translate-y-px border border-[color-mix(in_oklab,var(--success)_38%,transparent)]',
 };
 
 const BUTTON_SIZES: Record<ButtonSize, string> = {
@@ -49,7 +49,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       disabled={disabled || loading}
       aria-busy={loading || undefined}
       className={cn(
-        'inline-flex select-none items-center justify-center font-medium transition-[background-color,border-color,filter] duration-150',
+        'inline-flex select-none items-center justify-center font-medium transition-[background-color,border-color,color,transform] duration-150',
         'disabled:cursor-not-allowed disabled:opacity-55',
         BUTTON_VARIANTS[variant],
         BUTTON_SIZES[size],
@@ -82,12 +82,14 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
       aria-pressed={active}
       title={label}
       className={cn(
-        'inline-flex items-center justify-center rounded-lg border transition-colors',
+        'inline-flex items-center justify-center rounded-lg border transition-[background-color,border-color,color,transform] duration-150 active:translate-y-px',
         active
-          ? 'border-transparent bg-[var(--accent)] text-[var(--accent-fg)]'
-          : cn(BUTTON_VARIANTS[variant], 'border-[var(--border)]'),
+          ? variant === 'primary'
+            ? 'border-transparent bg-[var(--accent)] text-[var(--accent-fg)]'
+            : 'border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-[var(--accent-subtle)] text-[var(--accent-subtle-fg)]'
+          : cn(BUTTON_VARIANTS[variant], variant === 'ghost' ? 'border-transparent' : 'border-[var(--border)]'),
         size === 'sm' ? 'size-8' : size === 'lg' ? 'size-12' : 'size-10',
-        'disabled:cursor-not-allowed disabled:opacity-50',
+        'disabled:cursor-not-allowed disabled:opacity-50 disabled:active:translate-y-0',
         className,
       )}
       {...rest}
@@ -235,7 +237,7 @@ export function Spinner({ className }: { className?: string }) {
 
 export function Card({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className={cn('rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[var(--elev-1)]', className)}>
+    <div className={cn('rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4', className)}>
       {children}
     </div>
   );
