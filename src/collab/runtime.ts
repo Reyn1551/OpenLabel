@@ -5,9 +5,11 @@ import {
   listImages,
   putImages,
 } from '@/core/repo';
+import { useStudio } from '@/core/store';
 import { computeDescriptor, computePHash, decodeImage, makeThumbnail } from '@/core/image';
 import { BlobSync } from './blobs';
 import { startStudioBridge, type StudioBridge } from './bridge';
+import { loadPeerName, savePeerName } from './storage';
 import {
   buildInviteLink,
   buildRoomLink,
@@ -19,9 +21,10 @@ import {
   newRoomId,
   SIGNAL_PREFIX_DEFLATE,
 } from './signaling';
+import { materialize } from './state';
 import { CollabSession } from './session';
 import { BroadcastTransport, WebRtcTransport, type Transport, type TransportEvents } from './transport';
-import type { Op, VersionVector } from './types';
+import type { ImageKey, Op, PeerId, VersionVector } from './types';
 
 /**
  * Fan-out transport: one session can talk over same-profile tabs, a manual
@@ -54,6 +57,11 @@ interface PeerLink {
   blobs: BlobSync;
 }
 
+export interface BlobProgress {
+  missing: number;
+  received: number;
+}
+
 export interface CollabRuntime {
   session: CollabSession;
   bridge: StudioBridge;
@@ -75,6 +83,15 @@ export interface CollabRuntime {
   createRoomLink(): Promise<string>;
   /** Joins the room named by a one-click link and posts the answer back. */
   joinRoom(room: string, host: string): Promise<void>;
+  /** Sets and replicates this device's display name for the team board and studio. */
+  setDisplayName(name: string): string;
+  /** Claims only currently unclaimed images; never steals another peer's active batch. */
+  claimImages(keys: ImageKey[]): ImageKey[];
+  /** Releases claims held by this peer (or by a peer confirmed offline). */
+  releaseClaims(targetPeer?: PeerId, options?: { keepDone?: boolean }): number;
+  /** Current P2P image transfer progress across connected peers. */
+  getBlobProgress(): BlobProgress;
+  subscribeBlobProgress(listener: (progress: BlobProgress) => void): () => void;
   stop(): void;
 }
 
@@ -118,6 +135,11 @@ async function storeIncomingBlob(hash: string, blob: Blob): Promise<void> {
     await putImages([
       { meta: { ...image, bytes: blob.size, pHash, descriptor }, blob, thumb },
     ]);
+    const studio = useStudio.getState();
+    studio.markBlobReady(image.id);
+    if (studio.project?.id === image.projectId && !studio.images.some((item) => item.id === image.id)) {
+      void studio.refreshImages();
+    }
   } finally {
     decoded.bitmap.close();
   }
@@ -140,12 +162,72 @@ export function ensureCollab(projectId: string): Promise<CollabRuntime> {
 
     const links: PeerLink[] = [];
     let pendingOffer: PeerLink | null = null;
+    const missingHashes = new Set<string>();
+    let receivedBlobs = 0;
+    const blobListeners = new Set<(progress: BlobProgress) => void>();
+    const emitBlobProgress = () => {
+      const snapshot: BlobProgress = { missing: missingHashes.size, received: receivedBlobs };
+      for (const listener of blobListeners) listener(snapshot);
+    };
     const projectName = (await getProject(projectId))?.name ?? '';
     const bridge = startStudioBridge(session, {
       requestBlob: (hash) => {
         for (const link of links) link.blobs.request(hash);
       },
     });
+
+    // Replicate saved display name immediately when set.
+    const savedName = loadPeerName();
+    if (savedName) {
+      const s = session.nextStamp();
+      session.submit([{ oid: `${s.p}:${s.t}:peer.name`, k: 'peer.name', s, peer: session.peer, name: savedName }]);
+    }
+
+    const releaseClaims = (targetPeer: PeerId = session.peer, options: { keepDone?: boolean } = {}): number => {
+      const isSelf = targetPeer === session.peer;
+      const isOnline = session.snapshot().peers.includes(targetPeer);
+      // Never steal claims from another peer that is still online.
+      if (!isSelf && isOnline) return 0;
+      const merged = materialize(session.state);
+      const ops: Op[] = [];
+      for (const [image, owner] of merged.claims) {
+        if (owner !== targetPeer) continue;
+        if (options.keepDone && merged.done.get(image) === true) continue;
+        const s = session.nextStamp();
+        ops.push({ oid: `${s.p}:${s.t}:img.claim`, k: 'img.claim', s, image, owner: null });
+      }
+      if (ops.length > 0) session.submit(ops);
+      return ops.length;
+    };
+
+    const claimImages = (keys: ImageKey[]): ImageKey[] => {
+      const merged = materialize(session.state);
+      const claimed: ImageKey[] = [];
+      const ops: Op[] = [];
+      for (const image of keys) {
+        const currentOwner = merged.claims.get(image);
+        if (currentOwner && currentOwner !== session.peer) continue;
+        if (currentOwner === session.peer) continue;
+        const s = session.nextStamp();
+        ops.push({ oid: `${s.p}:${s.t}:img.claim`, k: 'img.claim', s, image, owner: session.peer });
+        claimed.push(image);
+      }
+      if (ops.length > 0) session.submit(ops);
+      return claimed;
+    };
+
+    // When a peer disconnects or times out, release its unfinished claims automatically.
+    const unsubOffline = session.onPeerOffline((droppedPeer) => {
+      releaseClaims(droppedPeer, { keepDone: true });
+    });
+
+    // Release this tab's unfinished claims when the user closes or leaves the page.
+    const onPageHide = () => {
+      releaseClaims(session.peer, { keepDone: true });
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', onPageHide);
+    }
 
     /**
      * Declares every image this device lacks, on every pair.
@@ -190,9 +272,23 @@ export function ensureCollab(projectId: string): Promise<CollabRuntime> {
         peer: session.peer,
         send: (message) => transport.sendControl(message),
         read: readBlobByHash,
-        received: (hash, blob) => storeIncomingBlob(hash, blob),
+        received: async (hash, blob) => {
+          await storeIncomingBlob(hash, blob);
+          missingHashes.delete(hash);
+          receivedBlobs += 1;
+          emitBlobProgress();
+        },
+        onMissing: (hash) => {
+          if (!missingHashes.has(hash)) {
+            missingHashes.add(hash);
+            emitBlobProgress();
+          }
+        },
         // One peer may not hold every image; keep waiting on the others.
-        onUnavailable: () => undefined,
+        onUnavailable: (hash) => {
+          const stillWanted = links.some((candidate) => candidate.blobs.missing().includes(hash));
+          if (!stillWanted && missingHashes.delete(hash)) emitBlobProgress();
+        },
       });
       handler = (raw) => {
         blobs.handle(raw);
@@ -318,11 +414,32 @@ export function ensureCollab(projectId: string): Promise<CollabRuntime> {
         const encoded = await encodeSignalLink(decodeSignal(answer));
         return buildInviteLink(encoded, projectId, projectName, true);
       },
+      setDisplayName(name: string) {
+        const clean = savePeerName(name);
+        const s = session.nextStamp();
+        session.submit([{ oid: `${s.p}:${s.t}:peer.name`, k: 'peer.name', s, peer: session.peer, name: clean }]);
+        return clean;
+      },
+      claimImages,
+      releaseClaims,
+      getBlobProgress() {
+        return { missing: missingHashes.size, received: receivedBlobs };
+      },
+      subscribeBlobProgress(listener) {
+        blobListeners.add(listener);
+        listener({ missing: missingHashes.size, received: receivedBlobs });
+        return () => blobListeners.delete(listener);
+      },
       stop() {
+        unsubOffline();
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('pagehide', onPageHide);
+        }
         bridge.stop();
         session.detach();
         for (const link of links) link.blobs.close();
         links.length = 0;
+        blobListeners.clear();
       },
     };
   })();

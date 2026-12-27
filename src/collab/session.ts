@@ -22,6 +22,8 @@ export const BACKFILL_CHUNK = 200;
  * has the invite codes is enough. Empty announcements are a few bytes.
  */
 export const HEARTBEAT_MS = 2000;
+/** A peer silent for this long is treated as offline so its locks can release. */
+export const PEER_TIMEOUT_MS = 8000;
 
 export interface SessionSnapshot {
   state: CollabState;
@@ -40,6 +42,8 @@ export type SessionListener = (snapshot: SessionSnapshot) => void;
 export class CollabSession {
   private readonly listeners = new Set<SessionListener>();
   private readonly peers = new Map<PeerId, 'pending' | 'connected'>();
+  private readonly lastSeen = new Map<PeerId, number>();
+  private readonly offlineListeners = new Set<(peer: PeerId) => void>();
   /** Membership index for the log; keeps dedupe O(1) at 50k+ operations. */
   private readonly seen = new Set<string>();
   private transport: Transport | null = null;
@@ -74,6 +78,11 @@ export class CollabSession {
     return () => this.listeners.delete(listener);
   }
 
+  onPeerOffline(listener: (peer: PeerId) => void): () => void {
+    this.offlineListeners.add(listener);
+    return () => this.offlineListeners.delete(listener);
+  }
+
   snapshot(): SessionSnapshot {
     return {
       state: this.state,
@@ -88,6 +97,7 @@ export class CollabSession {
     // Announce our version vector; the peer replies with whatever we are missing.
     transport.send([], versionVector(this.state));
     this.heartbeat = setInterval(() => {
+      this.pruneOfflinePeers();
       transport.send([], versionVector(this.state));
     }, HEARTBEAT_MS);
   }
@@ -122,9 +132,13 @@ export class CollabSession {
 
   /** Applies operations received from a peer and answers with anything missing. */
   receive(ops: Op[], vv: Record<PeerId, number>): void {
+    const now = Date.now();
     // Frame origin is authoritative presence: BroadcastChannel has no join event.
     for (const peer of Object.keys(vv)) {
-      if (peer !== this.peer) this.peers.set(peer, 'connected');
+      if (peer !== this.peer) {
+        this.peers.set(peer, 'connected');
+        this.lastSeen.set(peer, now);
+      }
     }
     if (ops.length > 0) {
       this.state = applyOps(this.state, ops);
@@ -144,9 +158,38 @@ export class CollabSession {
   }
 
   markPeer(peer: PeerId, status: 'pending' | 'connected'): void {
-    if (status === 'connected') this.peers.set(peer, 'connected');
-    else this.peers.delete(peer);
+    if (status === 'connected') {
+      this.peers.set(peer, 'connected');
+      this.lastSeen.set(peer, Date.now());
+      this.emit();
+      return;
+    }
+    const wasConnected = this.peers.get(peer) === 'connected';
+    this.peers.delete(peer);
+    this.lastSeen.delete(peer);
     this.emit();
+    if (wasConnected) {
+      for (const listener of this.offlineListeners) listener(peer);
+    }
+  }
+
+  private pruneOfflinePeers(): void {
+    const cutoff = Date.now() - PEER_TIMEOUT_MS;
+    const dropped: PeerId[] = [];
+    for (const [peer, status] of this.peers) {
+      if (status !== 'connected') continue;
+      const seenAt = this.lastSeen.get(peer) ?? 0;
+      if (seenAt > 0 && seenAt < cutoff) dropped.push(peer);
+    }
+    if (dropped.length === 0) return;
+    for (const peer of dropped) {
+      this.peers.delete(peer);
+      this.lastSeen.delete(peer);
+    }
+    this.emit();
+    for (const peer of dropped) {
+      for (const listener of this.offlineListeners) listener(peer);
+    }
   }
 
   /**

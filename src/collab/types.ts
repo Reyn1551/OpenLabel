@@ -101,7 +101,8 @@ export type Op =
   | { oid: string; k: 'img.claim'; s: Stamp; image: ImageKey; owner: PeerId | null }
   | { oid: string; k: 'img.done'; s: Stamp; image: ImageKey; done: boolean }
   | { oid: string; k: 'class.put'; s: Stamp; cls: SyncClass }
-  | { oid: string; k: 'proj.put'; s: Stamp; project: SyncProject };
+  | { oid: string; k: 'proj.put'; s: Stamp; project: SyncProject }
+  | { oid: string; k: 'peer.name'; s: Stamp; peer: PeerId; name: string };
 
 export type OpKind = Op['k'];
 

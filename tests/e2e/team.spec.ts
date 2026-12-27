@@ -151,3 +151,63 @@ test('two separate devices pair with a link and share the dataset', async ({ bro
   await alice.close();
   await bob.close();
 });
+
+test('team display name, batch filter, and mark done work seamlessly in studio', async ({ context, page }) => {
+  const studioUrl = await loadDemo(page);
+  const projectUrl = studioUrl.replace(/\/annotate$/, '');
+  const second = await context.newPage();
+
+  await page.goto(`${projectUrl}/team`);
+  await expect(page.getByRole('heading', { name: 'Team' })).toBeVisible();
+  await page.locator('#team-display-name').fill('Budi');
+  await page.getByRole('button', { name: 'Save' }).click();
+
+  await second.goto(`${projectUrl}/team`);
+  await expect(second.getByRole('heading', { name: 'Team' })).toBeVisible();
+  await expect(second.getByText('Peers online').locator('..').getByText('Budi')).toBeVisible({ timeout: 20_000 });
+
+  await second.getByRole('button', { name: /Claim next 10/ }).click();
+  await second.getByRole('link', { name: 'Annotate my batch' }).click();
+  await expect(second).toHaveURL(/filter=mine/);
+  await expect(second.locator('ul[aria-label="Images"] > li > button')).toHaveCount(10, { timeout: 20_000 });
+
+  // Marking done directly in Studio syncs back to Tab 1's Team page.
+  await second.getByRole('button', { name: 'Mark done' }).click();
+  await expect(
+    page.getByText('Completed').locator('..').getByText('1', { exact: true }),
+  ).toBeVisible({ timeout: 20_000 });
+
+  expect((await new AxeBuilder({ page: second }).analyze()).violations).toEqual([]);
+  await second.close();
+});
+
+test('claimed batch is locked from other annotators until released or peer leaves', async ({ context, page }) => {
+  const studioUrl = await loadDemo(page);
+  const projectUrl = studioUrl.replace(/\/annotate$/, '');
+  const worker = await context.newPage();
+
+  await page.goto(`${projectUrl}/team`);
+  await expect(page.getByRole('heading', { name: 'Team' })).toBeVisible();
+
+  await worker.goto(`${projectUrl}/team`);
+  await expect(worker.getByRole('heading', { name: 'Team' })).toBeVisible();
+
+  // Worker claims 10 images; Tab 1 sees them locked and can only claim the remaining 6.
+  await worker.getByRole('button', { name: /Claim next 10/ }).click();
+  await expect(
+    page.getByText('Unassigned').locator('..').getByText('6', { exact: true }),
+  ).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText('Locked').first()).toBeVisible();
+
+  // Opening a worker-claimed image in Tab 1 Studio shows the lock banner and disables Mark done.
+  await page.locator('tbody th a').first().click();
+  await expect(page.getByText(/Locked by/i)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('button', { name: 'Mark done' })).toBeDisabled();
+
+  // Tab 1 goes back to Team; when worker closes their tab (pagehide), unfinished claims auto-release.
+  await page.goto(`${projectUrl}/team`);
+  await worker.close();
+  await expect(
+    page.getByText('Unassigned').locator('..').getByText('16', { exact: true }),
+  ).toBeVisible({ timeout: 20_000 });
+});

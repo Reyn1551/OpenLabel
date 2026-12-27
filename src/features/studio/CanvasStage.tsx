@@ -38,6 +38,7 @@ interface CanvasStageProps {
   onDeleteSelected: () => void;
   onTransform: (zoom: number, pan: Point) => void;
   onViewport: (width: number, height: number) => void;
+  readOnly?: boolean;
 }
 
 type Interaction =
@@ -133,6 +134,7 @@ export function CanvasStage(props: CanvasStageProps) {
     onDeleteSelected,
     onTransform,
     onViewport,
+    readOnly = false,
   } = props;
   const { t } = useT();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -182,10 +184,12 @@ export function CanvasStage(props: CanvasStageProps) {
     const cw = container.clientWidth;
     const ch = container.clientHeight;
     if (!cw || !ch) return;
-    const scale = Math.min(cw / image.width, ch / image.height) * 0.94;
+    const dockReserve = ch > 240 ? (cw < 768 ? 92 : 60) : 0;
+    const usableH = ch - dockReserve;
+    const scale = Math.min(cw / image.width, usableH / image.height) * 0.94;
     onTransform(scale, {
       x: (cw - image.width * scale) / 2,
-      y: (ch - image.height * scale) / 2,
+      y: (usableH - image.height * scale) / 2,
     });
   }, [image.width, image.height, onTransform]);
 
@@ -235,6 +239,16 @@ export function CanvasStage(props: CanvasStageProps) {
     setKeyboardPlacement(null);
     interaction.current = { mode: 'idle' };
   }, [image.id]);
+
+  // Reset drag/pan state if the window loses focus mid-gesture.
+  useEffect(() => {
+    const resetGesture = () => {
+      spaceDown.current = false;
+      interaction.current = { mode: 'idle' };
+    };
+    window.addEventListener('blur', resetGesture);
+    return () => window.removeEventListener('blur', resetGesture);
+  }, []);
 
   /* --------------------------------------------------------------- drawing */
 
@@ -596,6 +610,10 @@ export function CanvasStage(props: CanvasStageProps) {
       return;
     }
     if (event.button !== 0) return;
+    if (readOnly) {
+      interaction.current = { mode: 'pan', start: screenPoint, pan0: pan };
+      return;
+    }
 
     // A drawn box stays resizable with any tool active. Grabbing a handle is more
     // specific than starting a new shape, so it wins: after drawing a rectangle
@@ -826,6 +844,7 @@ export function CanvasStage(props: CanvasStageProps) {
       spaceDown.current = true;
       return;
     }
+    if (readOnly) return;
     const step = event.shiftKey ? 10 : 1;
     const nudge = (dx: number, dy: number) => {
       if (!selectedId) return;
@@ -950,13 +969,13 @@ export function CanvasStage(props: CanvasStageProps) {
       {keyboardPlacement ? (
         <div
           role="status"
-          className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs shadow"
+          className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs shadow"
         >
           {t('studio.keyboardPlacement')}
         </div>
       ) : null}
       {draftPolygon.length > 0 ? (
-        <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs shadow">
+        <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs shadow">
           Enter or double-click to close · Esc to cancel
         </div>
       ) : null}

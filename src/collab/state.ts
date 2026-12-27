@@ -41,6 +41,11 @@ export interface ProjectEntry {
   s: Stamp;
 }
 
+export interface PeerNameEntry {
+  name: string;
+  s: Stamp;
+}
+
 /**
  * Replicated state after applying a set of operations.
  *
@@ -58,6 +63,7 @@ export interface CollabState {
   done: Map<ImageKey, DoneEntry>;
   classes: Map<string, ClassEntry>;
   project: ProjectEntry | null;
+  peerNames: Map<PeerId, PeerNameEntry>;
   /** Operation ids already incorporated; makes replay a no-op. */
   seen: Set<string>;
 }
@@ -83,6 +89,7 @@ export function emptyState(): CollabState {
     done: new Map(),
     classes: new Map(),
     project: null,
+    peerNames: new Map(),
     seen: new Set(),
   };
 }
@@ -102,6 +109,7 @@ export function cloneState(state: CollabState): CollabState {
     done: new Map(state.done),
     classes: new Map(state.classes),
     project: state.project,
+    peerNames: new Map(state.peerNames),
     seen: new Set(state.seen),
   };
 }
@@ -163,6 +171,12 @@ export function applyOp(state: CollabState, op: Op): boolean {
       state.project = { project: op.project, s: op.s };
       return true;
     }
+    case 'peer.name': {
+      if (!isNewer(op.s, state.peerNames.get(op.peer)?.s)) return false;
+      const clean = typeof op.name === 'string' ? op.name.trim().slice(0, 40) : '';
+      state.peerNames.set(op.peer, { name: clean, s: op.s });
+      return true;
+    }
   }
 }
 
@@ -180,6 +194,7 @@ export interface MaterializedState {
   done: Map<ImageKey, boolean>;
   classes: SyncClass[];
   project: SyncProject | null;
+  peerNames: Map<PeerId, string>;
 }
 
 function compareText(a: string, b: string): number {
@@ -221,6 +236,11 @@ export function materialize(state: CollabState): MaterializedState {
     .map((entry) => entry.cls)
     .sort((a, b) => compareText(a.id, b.id));
 
+  const peerNames = new Map<PeerId, string>();
+  for (const [peer, entry] of state.peerNames) {
+    if (entry.name) peerNames.set(peer, entry.name);
+  }
+
   return {
     annotationsByImage,
     images,
@@ -228,6 +248,7 @@ export function materialize(state: CollabState): MaterializedState {
     done,
     classes,
     project: state.project ? state.project.project : null,
+    peerNames,
   };
 }
 

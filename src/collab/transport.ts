@@ -33,6 +33,7 @@ const OP_KINDS: readonly OpKind[] = [
   'img.done',
   'class.put',
   'proj.put',
+  'peer.name',
 ];
 
 export interface TransportEvents {
@@ -71,20 +72,112 @@ function makeFrame(from: PeerId, ops: Op[], vv: VersionVector): Frame {
   return { v: 1, from, ops, vv };
 }
 
+function isPlainObj(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isSafeString(value: unknown, maxLen = 4096): value is string {
+  return typeof value === 'string' && value.length <= maxLen;
+}
+
+function isNonEmptyString(value: unknown, maxLen = 4096): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= maxLen;
+}
+
+function isFiniteNum(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isSyncGeometry(value: unknown): boolean {
+  if (!isPlainObj(value)) return false;
+  if (value.kind === 'bbox') {
+    return isFiniteNum(value.x) && isFiniteNum(value.y) && isFiniteNum(value.width) && isFiniteNum(value.height);
+  }
+  if (value.kind === 'polygon' || value.kind === 'keypoints' || value.kind === 'polyline') {
+    if (!Array.isArray(value.points) || value.points.length > 5000) return false;
+    return value.points.every((pt) => isPlainObj(pt) && isFiniteNum(pt.x) && isFiniteNum(pt.y));
+  }
+  return false;
+}
+
 function isOp(value: unknown): value is Op {
-  if (typeof value !== 'object' || value === null) return false;
-  const record = value as Record<string, unknown>;
-  if (typeof record.oid !== 'string' || record.oid.length === 0) return false;
-  if (typeof record.k !== 'string' || !OP_KINDS.includes(record.k as OpKind)) return false;
-  const stamp = record.s as Record<string, unknown> | null;
-  return (
-    typeof stamp === 'object' &&
-    stamp !== null &&
-    typeof stamp.t === 'number' &&
-    Number.isFinite(stamp.t) &&
-    typeof stamp.p === 'string' &&
-    stamp.p.length > 0
-  );
+  if (!isPlainObj(value)) return false;
+  if ('__proto__' in value && Object.prototype.hasOwnProperty.call(value, '__proto__')) return false;
+  if (!isNonEmptyString(value.oid, 256)) return false;
+  if (typeof value.k !== 'string' || !OP_KINDS.includes(value.k as OpKind)) return false;
+  const stamp = value.s;
+  if (!isPlainObj(stamp) || !isFiniteNum(stamp.t) || stamp.t < 0 || !isNonEmptyString(stamp.p, 128)) {
+    return false;
+  }
+
+  switch (value.k) {
+    case 'ann.put': {
+      if (!isNonEmptyString(value.image, 128) || !isPlainObj(value.ann)) return false;
+      const ann = value.ann;
+      return (
+        isNonEmptyString(ann.id, 128) &&
+        isNonEmptyString(ann.classId, 128) &&
+        isSyncGeometry(ann.geometry) &&
+        isPlainObj(ann.attributes) &&
+        (ann.source === 'human' || ann.source === 'auto' || ann.source === 'import') &&
+        isNonEmptyString(ann.author, 128) &&
+        isFiniteNum(ann.createdAt) &&
+        isFiniteNum(ann.updatedAt)
+      );
+    }
+    case 'ann.del':
+      return isNonEmptyString(value.image, 128) && isNonEmptyString(value.id, 128);
+    case 'img.meta': {
+      if (!isNonEmptyString(value.image, 128) || !isPlainObj(value.meta)) return false;
+      const meta = value.meta;
+      return (
+        isNonEmptyString(meta.name, 512) &&
+        isFiniteNum(meta.width) &&
+        meta.width >= 0 &&
+        isFiniteNum(meta.height) &&
+        meta.height >= 0 &&
+        isFiniteNum(meta.bytes) &&
+        meta.bytes >= 0 &&
+        isSafeString(meta.mime, 128) &&
+        isFiniteNum(meta.createdAt) &&
+        Array.isArray(meta.tags) &&
+        meta.tags.every((tag) => isSafeString(tag, 128))
+      );
+    }
+    case 'img.claim':
+      return isNonEmptyString(value.image, 128) && (value.owner === null || isNonEmptyString(value.owner, 128));
+    case 'img.done':
+      return isNonEmptyString(value.image, 128) && typeof value.done === 'boolean';
+    case 'class.put': {
+      if (!isPlainObj(value.cls)) return false;
+      return (
+        isNonEmptyString(value.cls.id, 128) &&
+        isNonEmptyString(value.cls.name, 128) &&
+        isSafeString(value.cls.color, 32)
+      );
+    }
+    case 'proj.put': {
+      if (!isPlainObj(value.project)) return false;
+      const proj = value.project;
+      return (
+        isNonEmptyString(proj.name, 256) &&
+        (proj.type === 'object-detection' ||
+          proj.type === 'instance-segmentation' ||
+          proj.type === 'keypoint' ||
+          proj.type === 'classification') &&
+        isSafeString(proj.description, 4096) &&
+        Array.isArray(proj.classes) &&
+        isPlainObj(proj.split) &&
+        isFiniteNum(proj.split.train) &&
+        isFiniteNum(proj.split.valid) &&
+        isFiniteNum(proj.split.test)
+      );
+    }
+    case 'peer.name':
+      return isNonEmptyString(value.peer, 128) && isSafeString(value.name, 128);
+    default:
+      return false;
+  }
 }
 
 function isVersionVector(value: unknown): value is VersionVector {

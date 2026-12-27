@@ -325,8 +325,9 @@ export function startStudioBridge(session: CollabSession, options: StudioBridgeO
    */
   const ensureRemoteImages = async (
     merged: ReturnType<typeof materialize>,
-  ): Promise<Map<string, ImageMeta>> => {
+  ): Promise<{ byHash: Map<string, ImageMeta>; addedAny: boolean }> => {
     const byHash = new Map((await listImages(projectId)).map((image) => [image.hash, image]));
+    let addedAny = false;
     for (const [hash, meta] of merged.images) {
       if (byHash.has(hash)) continue;
       const image: ImageMeta = {
@@ -349,9 +350,10 @@ export function startStudioBridge(session: CollabSession, options: StudioBridgeO
       };
       await saveImageMeta(image);
       byHash.set(hash, image);
+      addedAny = true;
       options.requestBlob?.(hash);
     }
-    return byHash;
+    return { byHash, addedAny };
   };
 
   /**
@@ -378,11 +380,17 @@ export function startStudioBridge(session: CollabSession, options: StudioBridgeO
 
     // `listImages` walks every row, so rebuild the map only when the set of
     // replicated images actually changed.
+    let addedRemoteImages = false;
     if (!imageCache || imageCacheSize !== merged.images.size) {
-      imageCache = await ensureRemoteImages(merged);
+      const ensured = await ensureRemoteImages(merged);
+      imageCache = ensured.byHash;
+      addedRemoteImages = ensured.addedAny;
       imageCacheSize = merged.images.size;
     }
     const byHash = imageCache;
+    if (addedRemoteImages && useStudio.getState().project?.id === projectId) {
+      void useStudio.getState().refreshImages();
+    }
 
     applying = true;
     try {

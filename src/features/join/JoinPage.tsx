@@ -41,7 +41,9 @@ export function JoinPage() {
     if (started.current) return;
     started.current = true;
 
-    if ((!code && !room) || !projectId) {
+    const validProjectId = /^[A-Za-z0-9_-]{3,80}$/u.test(projectId);
+    const validRoom = !room || /^[A-Za-z0-9_-]{4,64}$/u.test(room);
+    if ((!code && !room) || !validProjectId || !validRoom) {
       setError(t('join.badLink'));
       return;
     }

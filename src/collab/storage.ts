@@ -17,6 +17,7 @@ export interface CollabDB extends DBSchema {
 const DB_NAME = 'openlabel-collab';
 const DB_VERSION = 1;
 const PEER_KEY = 'openlabel-peer';
+const PEER_NAME_KEY = 'openlabel-peer-name';
 
 let dbPromise: Promise<IDBPDatabase<CollabDB>> | null = null;
 
@@ -75,4 +76,24 @@ export function loadPeerId(create: () => PeerId): PeerId {
   const peer = create();
   storage?.setItem(PEER_KEY, peer);
   return peer;
+}
+
+export function loadPeerName(): string {
+  try {
+    const raw = globalThis.localStorage?.getItem(PEER_NAME_KEY);
+    return typeof raw === 'string' ? raw.trim().slice(0, 40) : '';
+  } catch {
+    return '';
+  }
+}
+
+export function savePeerName(name: string): string {
+  const clean = name.trim().slice(0, 40);
+  try {
+    if (clean) globalThis.localStorage?.setItem(PEER_NAME_KEY, clean);
+    else globalThis.localStorage?.removeItem(PEER_NAME_KEY);
+  } catch {
+    // Ignore storage errors in restricted contexts.
+  }
+  return clean;
 }
