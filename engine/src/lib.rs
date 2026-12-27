@@ -19,7 +19,8 @@ pub const SUB: usize = 4;
 pub const DESCRIPTOR_DIM: usize = SUB * SUB * CELL_PLANES + 2;
 pub const MAX_PLANES: usize = CELL_PLANES;
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+pub const IMAGE_DESCRIPTOR_DIM: usize = 48 + 8 + 16 + 2;
 
 pub struct Grid {
     gw: usize,
@@ -419,4 +420,156 @@ pub unsafe extern "C" fn ol_descriptors(
         }
     }
     count
+}
+
+/// Computes the 64-bit perceptual hash from a `size x size` RGBA sample (default 32x32)
+/// using a separable 2-pass 8x8 DCT-II. Matches `computePHashFromRgbaJs` bit-for-bit.
+#[no_mangle]
+pub unsafe extern "C" fn ol_phash_rgba(ptr: *const u8, size: usize) -> u64 {
+    if ptr.is_null() || size == 0 || size > 256 {
+        return 0;
+    }
+    let count = size * size;
+    let rgba = std::slice::from_raw_parts(ptr, count * 4);
+    let mut gray = vec![0f32; count];
+    for i in 0..count {
+        let o = i * 4;
+        gray[i] = ((rgba[o] as f64) * 0.299
+            + (rgba[o + 1] as f64) * 0.587
+            + (rgba[o + 2] as f64) * 0.114) as f32
+            / 255.0;
+    }
+
+    let mut cos_table = vec![0f64; 8 * size];
+    let denom = (2 * size) as f64;
+    for k in 0..8 {
+        for x in 0..size {
+            cos_table[k * size + x] = (((2 * x + 1) * k) as f64 * std::f64::consts::PI / denom).cos();
+        }
+    }
+
+    // Pass 1: 1D DCT along rows (y -> v)
+    let mut row_dct = vec![0f64; size * 8];
+    for x in 0..size {
+        let row = &gray[x * size..(x + 1) * size];
+        for v in 0..8 {
+            let c_row = &cos_table[v * size..(v + 1) * size];
+            let mut sum = 0f64;
+            for y in 0..size {
+                sum += (row[y] as f64) * c_row[y];
+            }
+            row_dct[x * 8 + v] = sum;
+        }
+    }
+
+    // Pass 2: 1D DCT along columns (x -> u)
+    let mut coeffs = [0f32; 64];
+    for u in 0..8 {
+        let cu = if u == 0 { std::f64::consts::FRAC_1_SQRT_2 } else { 1.0 };
+        let c_col = &cos_table[u * size..(u + 1) * size];
+        for v in 0..8 {
+            let cv = if v == 0 { std::f64::consts::FRAC_1_SQRT_2 } else { 1.0 };
+            let mut sum = 0f64;
+            for x in 0..size {
+                sum += row_dct[x * 8 + v] * c_col[x];
+            }
+            coeffs[u * 8 + v] = (0.25 * cu * cv * sum) as f32;
+        }
+    }
+
+    let ac = &coeffs[1..64];
+    let mut sorted = [0f32; 63];
+    sorted.copy_from_slice(ac);
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let median = sorted[31];
+
+    let mut hash: u64 = 0;
+    for &val in ac {
+        hash = (hash << 1) | if val > median { 1 } else { 0 };
+    }
+    hash << 1
+}
+
+/// Computes the 74-dim global image descriptor from a `size x size` RGBA sample (default 48x48).
+/// Matches `computeDescriptorFromRgbaJs` within float32 rounding.
+#[no_mangle]
+pub unsafe extern "C" fn ol_image_descriptor(
+    ptr: *const u8,
+    size: usize,
+    src_w: f32,
+    src_h: f32,
+    out: *mut f32,
+) -> i32 {
+    if ptr.is_null() || out.is_null() || size < 4 || size > 256 {
+        return -1;
+    }
+    let count = size * size;
+    let rgba = std::slice::from_raw_parts(ptr, count * 4);
+    let output = std::slice::from_raw_parts_mut(out, IMAGE_DESCRIPTOR_DIM);
+
+    let mut lum = vec![0f32; count];
+    let mut mean_lum = 0f64;
+    for i in 0..count {
+        let o = i * 4;
+        let l = (((rgba[o] as f64) * 0.299
+            + (rgba[o + 1] as f64) * 0.587
+            + (rgba[o + 2] as f64) * 0.114)
+            / 255.0) as f32;
+        lum[i] = l;
+        mean_lum += l as f64;
+    }
+
+    let mut color = [0f32; 48];
+    let mut grad_hist = [0f32; 8];
+    let mut energy = [0f32; 16];
+    let step = (size / 4).max(1);
+
+    for y in 0..size {
+        let cy = (y / step).min(3);
+        let y_up = y.saturating_sub(1);
+        let y_dn = (y + 1).min(size - 1);
+        for x in 0..size {
+            let cx = (x / step).min(3);
+            let cell = cy * 4 + cx;
+            let o = (y * size + x) * 4;
+            color[cell * 3] += (rgba[o] as f32) / 255.0;
+            color[cell * 3 + 1] += (rgba[o + 1] as f32) / 255.0;
+            color[cell * 3 + 2] += (rgba[o + 2] as f32) / 255.0;
+
+            let x_l = x.saturating_sub(1);
+            let x_r = (x + 1).min(size - 1);
+            let gx = (lum[y * size + x_r] - lum[y * size + x_l]) * 0.5;
+            let gy = (lum[y_dn * size + x] - lum[y_up * size + x]) * 0.5;
+            let mag = (gx as f64).hypot(gy as f64) as f32;
+            let angle = (gy as f64).atan2(gx as f64);
+            let bin = ((((angle + std::f64::consts::PI) / (2.0 * std::f64::consts::PI)) * 8.0).floor() as isize)
+                .rem_euclid(8) as usize;
+            grad_hist[bin] += mag;
+            energy[cell] += mag;
+        }
+    }
+
+    let write_norm = |src: &[f32], dst: &mut [f32]| {
+        let mut sum = 0f64;
+        for &v in src {
+            sum += (v as f64) * (v as f64);
+        }
+        let n = if sum > 0.0 { sum.sqrt() } else { 1.0 };
+        for (i, &v) in src.iter().enumerate() {
+            dst[i] = (v as f64 / n) as f32;
+        }
+    };
+
+    write_norm(&color, &mut output[0..48]);
+    write_norm(&grad_hist, &mut output[48..56]);
+    write_norm(&energy, &mut output[56..72]);
+
+    let aspect = if src_h > 0.0 {
+        (src_w as f64 / src_h as f64).min(2.0) / 2.0
+    } else {
+        0.5
+    };
+    output[72] = aspect as f32;
+    output[73] = (mean_lum / (count as f64)) as f32;
+    IMAGE_DESCRIPTOR_DIM as i32
 }

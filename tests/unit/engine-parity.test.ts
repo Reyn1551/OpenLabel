@@ -15,6 +15,7 @@ import {
   type Rect,
 } from '@/autolabel/features';
 import { instantiateEngine, type WasmEngine } from '@/autolabel/engine';
+import { computeDescriptorFromRgbaJs, computePHashFromRgbaJs } from '@/core/image';
 
 /**
  * The WASM engine must reproduce the JavaScript reference. Both are shipped, and
@@ -120,5 +121,27 @@ describe('wasm engine parity', () => {
       expect(engine.descriptor(grid, { x: 8, y: 8, width: 24, height: 24 })).not.toBeNull();
       engine.release(grid);
     }
+  });
+
+  it('matches the reference perceptual hash (pHash) bit-for-bit', async () => {
+    const engine = await instantiateEngine(readFileSync(wasmPath));
+    expect(engine.version).toBeGreaterThanOrEqual(2);
+    expect(engine.pHashRgba).toBeTypeOf('function');
+
+    const sample = fixture(32, 32);
+    const jsHash = computePHashFromRgbaJs(sample.data, 32);
+    const wasmHash = engine.pHashRgba!(sample.data, 32);
+    expect(wasmHash).toBe(jsHash);
+  });
+
+  it('matches the reference 74-dim global image descriptor within 1e-4', async () => {
+    const engine = await instantiateEngine(readFileSync(wasmPath));
+    expect(engine.imageDescriptorRgba).toBeTypeOf('function');
+
+    const sample = fixture(48, 48);
+    const jsDesc = new Float32Array(computeDescriptorFromRgbaJs(sample.data, 1280, 720, 48));
+    const wasmDesc = new Float32Array(engine.imageDescriptorRgba!(sample.data, 48, 1280, 720));
+    expect(wasmDesc.length).toBe(jsDesc.length);
+    expect(maxDelta(wasmDesc, jsDesc)).toBeLessThan(1e-4);
   });
 });

@@ -15,6 +15,7 @@ import { CELL_PLANES } from './features';
  */
 
 export const DESCRIPTOR_DIM = 4 * 4 * CELL_PLANES + 2;
+export const IMAGE_DESCRIPTOR_DIM = 48 + 8 + 16 + 2;
 
 interface EngineExports extends WebAssembly.Exports {
   memory: WebAssembly.Memory;
@@ -27,6 +28,8 @@ interface EngineExports extends WebAssembly.Exports {
   ol_plane_ptr(handle: number, plane: number): number;
   ol_integral_ptr(handle: number, plane: number): number;
   ol_descriptors(handle: number, rects: number, count: number, out: number): number;
+  ol_phash_rgba(ptr: number, size: number): bigint;
+  ol_image_descriptor(ptr: number, size: number, srcW: number, srcH: number, out: number): number;
 }
 
 export interface WasmEngine {
@@ -34,6 +37,8 @@ export interface WasmEngine {
   buildCellGrid(image: RGBAImage, cell: number): CellGrid;
   descriptor(grid: CellGrid, rect: Rect): Float32Array | null;
   descriptors(grid: CellGrid, rects: Rect[]): Float32Array[];
+  pHashRgba?(rgba: Uint8ClampedArray | Uint8Array, size: number): string;
+  imageDescriptorRgba?(rgba: Uint8ClampedArray | Uint8Array, size: number, srcWidth: number, srcHeight: number): number[];
   release(grid: CellGrid): void;
 }
 
@@ -133,6 +138,40 @@ export async function instantiateEngine(source: BufferSource | Response): Promis
       }
       return out;
     },
+
+    ...(typeof exports.ol_phash_rgba === 'function'
+      ? {
+          pHashRgba(rgba: Uint8ClampedArray | Uint8Array, size: number): string {
+            const bytes = size * size * 4;
+            const ptr = exports.ol_scratch(bytes);
+            new Uint8Array(exports.memory.buffer, ptr, bytes).set(rgba.subarray(0, bytes));
+            const raw = exports.ol_phash_rgba(ptr, size);
+            return BigInt.asUintN(64, raw).toString(16).padStart(16, '0');
+          },
+        }
+      : {}),
+
+    ...(typeof exports.ol_image_descriptor === 'function'
+      ? {
+          imageDescriptorRgba(
+            rgba: Uint8ClampedArray | Uint8Array,
+            size: number,
+            srcWidth: number,
+            srcHeight: number,
+          ): number[] {
+            const inBytes = size * size * 4;
+            const outBytes = IMAGE_DESCRIPTOR_DIM * 4;
+            const base = exports.ol_scratch(inBytes + outBytes);
+            new Uint8Array(exports.memory.buffer, base, inBytes).set(rgba.subarray(0, inBytes));
+            const outPtr = base + inBytes;
+            const written = exports.ol_image_descriptor(base, size, srcWidth, srcHeight, outPtr);
+            if (written !== IMAGE_DESCRIPTOR_DIM) {
+              throw new Error(`engine.wasm image descriptor failed (status ${written})`);
+            }
+            return Array.from(new Float32Array(exports.memory.buffer, outPtr, IMAGE_DESCRIPTOR_DIM));
+          },
+        }
+      : {}),
 
     release(grid: CellGrid): void {
       if (isWasmGrid(grid)) exports.ol_grid_release(handleOf(grid));

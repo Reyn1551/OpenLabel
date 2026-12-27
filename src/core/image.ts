@@ -5,6 +5,43 @@
  * functions; the only platform dependency is `createImageBitmap` + canvas.
  */
 
+import { instantiateEngine, type WasmEngine } from '@/autolabel/engine';
+import engineWasmUrl from '@/autolabel/engine.wasm?url';
+
+let imageWasm: WasmEngine | null = null;
+let imageWasmAttempted = false;
+let imageWasmPromise: Promise<WasmEngine | null> | null = null;
+
+/** Injects a pre-instantiated WASM engine (used by tests or custom loaders). */
+export function setImageWasmEngine(engine: WasmEngine | null): void {
+  imageWasm = engine;
+  imageWasmAttempted = engine !== null;
+  imageWasmPromise = null;
+}
+
+async function loadImageWasm(): Promise<WasmEngine | null> {
+  if (imageWasm) return imageWasm;
+  if (imageWasmAttempted) return null;
+  if (typeof WebAssembly === 'undefined' || typeof fetch !== 'function') {
+    imageWasmAttempted = true;
+    return null;
+  }
+  if (!imageWasmPromise) {
+    imageWasmPromise = fetch(engineWasmUrl)
+      .then((res) => (res.ok ? instantiateEngine(res) : null))
+      .then((engine) => {
+        imageWasm = engine;
+        imageWasmAttempted = true;
+        return engine;
+      })
+      .catch(() => {
+        imageWasmAttempted = true;
+        return null;
+      });
+  }
+  return imageWasmPromise;
+}
+
 export interface DecodedImage {
   bitmap: ImageBitmap;
   width: number;
@@ -65,18 +102,6 @@ function sourceSize(source: CanvasImageSource): { width: number; height: number 
   throw new Error('Unsupported image source');
 }
 
-/** 32x32 grayscale sample used by the perceptual hash and descriptors. */
-function sampleGray(source: CanvasImageSource, size = 32): Float32Array {
-  const { ctx } = drawToCanvas(source, size, size);
-  const data = ctx.getImageData(0, 0, size, size).data;
-  const gray = new Float32Array(size * size);
-  for (let i = 0; i < gray.length; i++) {
-    const o = i * 4;
-    gray[i] = (data[o] * 0.299 + data[o + 1] * 0.587 + data[o + 2] * 0.114) / 255;
-  }
-  return gray;
-}
-
 /** 8x8 DCT-II (orthonormal) of the 32x32 grayscale sample. */
 export function dct8(gray: Float32Array, size = 32): Float32Array {
   const out = new Float32Array(64);
@@ -99,10 +124,14 @@ export function dct8(gray: Float32Array, size = 32): Float32Array {
   return out;
 }
 
-/** 64-bit perceptual hash as 16 hex chars; tolerant to scaling and recompression. */
-export async function computePHash(source: CanvasImageSource): Promise<string> {
-  const gray = sampleGray(source);
-  const coeffs = dct8(gray).slice(1); // drop DC
+/** Pure JS reference pHash from a 32x32 RGBA buffer (fallback when WASM is unavailable). */
+export function computePHashFromRgbaJs(data: Uint8ClampedArray | Uint8Array, size = 32): string {
+  const gray = new Float32Array(size * size);
+  for (let i = 0; i < gray.length; i++) {
+    const o = i * 4;
+    gray[i] = (data[o] * 0.299 + data[o + 1] * 0.587 + data[o + 2] * 0.114) / 255;
+  }
+  const coeffs = dct8(gray, size).slice(1); // drop DC
   const sorted = Array.from(coeffs).sort((a, b) => a - b);
   const median = sorted[Math.floor(sorted.length / 2)];
   let hash = 0n;
@@ -110,6 +139,16 @@ export async function computePHash(source: CanvasImageSource): Promise<string> {
     hash = (hash << 1n) | (coeffs[i] > median ? 1n : 0n);
   }
   return hash.toString(16).padStart(16, '0');
+}
+
+/** 64-bit perceptual hash as 16 hex chars; accelerated by Rust WASM with JS fallback. */
+export async function computePHash(source: CanvasImageSource): Promise<string> {
+  const size = 32;
+  const { ctx } = drawToCanvas(source, size, size);
+  const { data } = ctx.getImageData(0, 0, size, size);
+  const wasm = await loadImageWasm();
+  if (wasm?.pHashRgba) return wasm.pHashRgba(data, size);
+  return computePHashFromRgbaJs(data, size);
 }
 
 export function hammingDistance(a: string, b: string): number {
@@ -122,16 +161,13 @@ export function hammingDistance(a: string, b: string): number {
   return count;
 }
 
-/**
- * 92-dimension global descriptor: 4x4 Lab-ish color means (48),
- * gradient orientation histogram (8), gradient energy per quadrant (16),
- * plus aspect ratio and brightness (2). L2 normalized per block so that
- * cosine similarity behaves sensibly across differently lit photos.
- */
-export async function computeDescriptor(source: CanvasImageSource): Promise<number[]> {
-  const size = 48;
-  const { ctx } = drawToCanvas(source, size, size);
-  const { data } = ctx.getImageData(0, 0, size, size);
+/** Pure JS reference global descriptor from a 48x48 RGBA buffer (fallback when WASM is unavailable). */
+export function computeDescriptorFromRgbaJs(
+  data: Uint8ClampedArray | Uint8Array,
+  srcWidth: number,
+  srcHeight: number,
+  size = 48,
+): number[] {
   const color = new Float32Array(48);
   const gradHist = new Float32Array(8);
   const energy = new Float32Array(16);
@@ -162,10 +198,25 @@ export async function computeDescriptor(source: CanvasImageSource): Promise<numb
     const n = Math.sqrt(sum) || 1;
     return Array.from(arr, (v) => v / n);
   };
-  const aspect = sourceSize(source).width / sourceSize(source).height;
+  const aspect = srcHeight > 0 ? srcWidth / srcHeight : 1;
   let meanLum = 0;
   for (const v of lum) meanLum += v;
   return [...norm(color), ...norm(gradHist), ...norm(energy), Math.min(2, aspect) / 2, meanLum / lum.length];
+}
+
+/**
+ * 74-dimension global descriptor: 4x4 color means (48),
+ * gradient orientation histogram (8), gradient energy per quadrant (16),
+ * plus aspect ratio and brightness (2). Accelerated by Rust WASM with JS fallback.
+ */
+export async function computeDescriptor(source: CanvasImageSource): Promise<number[]> {
+  const size = 48;
+  const { ctx } = drawToCanvas(source, size, size);
+  const { data } = ctx.getImageData(0, 0, size, size);
+  const { width, height } = sourceSize(source);
+  const wasm = await loadImageWasm();
+  if (wasm?.imageDescriptorRgba) return wasm.imageDescriptorRgba(data, size, width, height);
+  return computeDescriptorFromRgbaJs(data, width, height, size);
 }
 
 export function cosineSimilarity(a: number[], b: number[]): number {
