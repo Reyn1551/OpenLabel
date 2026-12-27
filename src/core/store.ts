@@ -12,6 +12,7 @@ import type {
 } from './types';
 import {
   deleteAnnotations,
+  deleteImages,
   getImageBlob,
   getProject,
   listAnnotations,
@@ -62,6 +63,8 @@ export interface StudioState {
   predictions: Record<string, Prediction[]>;
   training: BusyState | null;
   batch: BusyState | null;
+  importProgress: { done: number; total: number } | null;
+  blobRevisions: Record<string, number>;
   error: string | null;
 
   loading: boolean;
@@ -78,7 +81,7 @@ export interface StudioState {
   searching: boolean;
   event: StudioEvent | null;
 
-  load: (projectId: string) => Promise<void>;
+  load: (projectId: string, preferredImageId?: string) => Promise<void>;
   unload: () => void;
   selectImage: (imageId: string) => void;
   setTool: (tool: Tool) => void;
@@ -106,10 +109,12 @@ export interface StudioState {
   deleteClass: (classId: string) => Promise<void>;
 
   importImages: (files: File[]) => Promise<ImportResult | null>;
+  deleteImage: (imageId: string) => Promise<void>;
   setSplit: (imageId: string, split: SplitName | null) => Promise<void>;
   setTags: (imageId: string, tags: string[]) => Promise<void>;
   setNote: (imageId: string, note: string) => Promise<void>;
   refreshImages: () => Promise<void>;
+  markBlobReady: (imageId: string) => void;
 
   updateAutoLabel: (patch: Partial<AutoLabelSettings>) => Promise<void>;
   trainModel: (options?: { force?: boolean }) => Promise<void>;
@@ -117,6 +122,7 @@ export interface StudioState {
   predictUnlabeled: (options?: { autoAccept?: boolean }) => Promise<void>;
   acceptPrediction: (imageId: string, index: number) => Promise<void>;
   acceptAllPredictions: (imageId: string) => Promise<void>;
+  discardPrediction: (imageId: string, index: number) => void;
   discardPredictions: (imageId: string) => Promise<void>;
   cancelJob: () => void;
 }
@@ -172,6 +178,8 @@ export const useStudio = create<StudioState>((set, get) => ({
   predictions: {},
   training: null,
   batch: null,
+  importProgress: null,
+  blobRevisions: {},
   error: null,
   loading: false,
   selectedImageId: null,
@@ -187,7 +195,7 @@ export const useStudio = create<StudioState>((set, get) => ({
   searching: false,
   event: null,
 
-  load: async (projectId) => {
+  load: async (projectId, preferredImageId) => {
     set({ loading: true, error: null });
     try {
       const [project, images, annotations, models] = await Promise.all([
@@ -201,7 +209,8 @@ export const useStudio = create<StudioState>((set, get) => ({
       for (const annotation of annotations) {
         (grouped[annotation.imageId] ??= []).push(annotation);
       }
-      const preferred = images.find((image) => image.annotationCount === 0) ?? images[0];
+      const requested = preferredImageId ? images.find((image) => image.id === preferredImageId) : undefined;
+      const preferred = requested ?? images.find((image) => image.annotationCount === 0) ?? images[0];
       set({
         project,
         images,
@@ -235,6 +244,8 @@ export const useStudio = create<StudioState>((set, get) => ({
       selectedAnnotationId: null,
       training: null,
       batch: null,
+      importProgress: null,
+      blobRevisions: {},
       error: null,
     });
   },
@@ -431,14 +442,19 @@ export const useStudio = create<StudioState>((set, get) => ({
   addClass: async (name, keypoints) => {
     const { project } = get();
     if (!project) return null;
-    const trimmed = name.trim();
+    const trimmed = name.trim().slice(0, 64);
     if (!trimmed) return null;
+    const duplicate = project.classes.find((cls) => cls.name.trim().toLowerCase() === trimmed.toLowerCase());
+    if (duplicate) {
+      set({ activeClassId: duplicate.id });
+      return duplicate;
+    }
     const colorPool = ['#d55e00', '#e69f00', '#f0e442', '#3f8f52', '#0072b2', '#56b4e9', '#cc79a7', '#4a5058'];
     const cls: ClassDef = {
       id: uid('cls'),
       name: trimmed,
       color: colorPool[project.classes.length % colorPool.length],
-      keypoints: keypoints?.filter(Boolean),
+      keypoints: keypoints?.map((k) => k.trim().slice(0, 40)).filter(Boolean).slice(0, 64),
     };
     const next = await saveProject({ ...project, classes: [...project.classes, cls] });
     set({ project: next, activeClassId: cls.id });
@@ -448,9 +464,15 @@ export const useStudio = create<StudioState>((set, get) => ({
   updateClass: async (classId, patch) => {
     const { project } = get();
     if (!project) return;
+    const sanitizedPatch: Partial<ClassDef> = { ...patch };
+    if (typeof sanitizedPatch.name === 'string') {
+      const clean = sanitizedPatch.name.trim().slice(0, 64);
+      if (!clean) return;
+      sanitizedPatch.name = clean;
+    }
     const next = await saveProject({
       ...project,
-      classes: project.classes.map((cls) => (cls.id === classId ? { ...cls, ...patch, id: classId } : cls)),
+      classes: project.classes.map((cls) => (cls.id === classId ? { ...cls, ...sanitizedPatch, id: classId } : cls)),
     });
     set({ project: next });
   },
@@ -496,7 +518,11 @@ export const useStudio = create<StudioState>((set, get) => ({
           expanded.push(file);
         }
       }
-      const result = await importFiles(project.id, expanded, { knownHashes: known });
+      set({ importProgress: { done: 0, total: expanded.length } });
+      const result = await importFiles(project.id, expanded, {
+        knownHashes: known,
+        onProgress: (progress) => set({ importProgress: { done: progress.done, total: progress.total } }),
+      });
       const nextImages = await listImages(project.id);
       set({
         images: nextImages,
@@ -509,13 +535,71 @@ export const useStudio = create<StudioState>((set, get) => ({
     } catch (error) {
       set({ error: error instanceof Error ? error.message : String(error) });
       return null;
+    } finally {
+      set({ importProgress: null });
     }
   },
 
-  refreshImages: async () => {
-    const project = get().project;
+  deleteImage: async (imageId) => {
+    const { project, images, selectedImageId, annotations, predictions, histories } = get();
     if (!project) return;
-    set({ images: await listImages(project.id) });
+    const oldIndex = images.findIndex((item) => item.id === imageId);
+    await deleteImages(project.id, [imageId]);
+    const nextImages = await listImages(project.id);
+    const nextAnnotations = { ...annotations };
+    delete nextAnnotations[imageId];
+    const nextPredictions = { ...predictions };
+    delete nextPredictions[imageId];
+    const nextHistories = { ...histories };
+    delete nextHistories[imageId];
+
+    let nextSelected = selectedImageId;
+    if (selectedImageId === imageId || (nextSelected && !nextImages.some((item) => item.id === nextSelected))) {
+      const fallbackIndex = oldIndex >= 0 ? Math.min(oldIndex, nextImages.length - 1) : 0;
+      nextSelected = nextImages[fallbackIndex]?.id ?? null;
+    }
+    set({
+      images: nextImages,
+      annotations: nextAnnotations,
+      predictions: nextPredictions,
+      histories: nextHistories,
+      selectedImageId: nextSelected,
+      selectedAnnotationId: nextSelected === selectedImageId ? get().selectedAnnotationId : null,
+      event: nextSelected
+        ? {
+            id: ++eventSequence,
+            kind: 'image',
+            imageName: nextImages.find((item) => item.id === nextSelected)?.name,
+            imageIndex: nextImages.findIndex((item) => item.id === nextSelected) + 1,
+            imageTotal: nextImages.length,
+          }
+        : null,
+    });
+  },
+
+  refreshImages: async () => {
+    const { project, selectedImageId } = get();
+    if (!project) return;
+    const nextImages = await listImages(project.id);
+    const stillExists = selectedImageId ? nextImages.some((item) => item.id === selectedImageId) : false;
+    set({
+      images: nextImages,
+      ...(stillExists
+        ? {}
+        : {
+            selectedImageId: nextImages[0]?.id ?? null,
+            selectedAnnotationId: null,
+          }),
+    });
+  },
+
+  markBlobReady: (imageId) => {
+    set((state) => ({
+      blobRevisions: {
+        ...state.blobRevisions,
+        [imageId]: (state.blobRevisions[imageId] ?? 0) + 1,
+      },
+    }));
   },
 
   setSplit: async (imageId, split) => {
@@ -531,7 +615,8 @@ export const useStudio = create<StudioState>((set, get) => ({
     const { images } = get();
     const image = images.find((item) => item.id === imageId);
     if (!image) return;
-    const next = { ...image, tags };
+    const clean = Array.from(new Set(tags.map((tag) => tag.trim().slice(0, 40)).filter(Boolean))).slice(0, 30);
+    const next = { ...image, tags: clean };
     set({ images: images.map((item) => (item.id === imageId ? next : item)) });
     await saveImageMeta(next);
   },
@@ -540,7 +625,7 @@ export const useStudio = create<StudioState>((set, get) => ({
     const { images } = get();
     const image = images.find((item) => item.id === imageId);
     if (!image) return;
-    const next = { ...image, note };
+    const next = { ...image, note: note.slice(0, 2000) };
     set({ images: images.map((item) => (item.id === imageId ? next : item)) });
     await saveImageMeta(next);
   },
@@ -716,6 +801,18 @@ export const useStudio = create<StudioState>((set, get) => ({
       images: withAnnotationCount(state.images, imageId, nextImageAnnotations.length),
       predictions: { ...state.predictions, [imageId]: [] },
     }));
+  },
+
+  discardPrediction: (imageId, index) => {
+    set((state) => {
+      const list = state.predictions[imageId] ?? [];
+      return {
+        predictions: {
+          ...state.predictions,
+          [imageId]: list.filter((_, itemIndex) => itemIndex !== index),
+        },
+      };
+    });
   },
 
   discardPredictions: async (imageId) => {

@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
-import { Database, Download, Globe2, Info, Moon, Palette, Sun, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Database, Download, Globe2, Info, Moon, Palette, Sun, Trash2, Upload } from 'lucide-react';
 import { useSettings, type Locale, type ThemeMode } from '@/core/settings';
 import { deleteProject, listProjects, storageEstimate } from '@/core/repo';
-import { getDB } from '@/core/db';
+import { exportWorkspaceSnapshot, importWorkspaceSnapshot } from '@/core/workspace';
 import { useT, useToast } from '@/ui/i18n';
 import { Button, Card, Spinner } from '@/ui/primitives';
-import { Select } from '@/ui/heavy';
+import { ConfirmDialog, Select } from '@/ui/heavy';
 import { Page } from '@/features/shell/AppShell';
 import { downloadBlob, formatBytes } from '@/lib/utils';
 
@@ -21,6 +21,8 @@ export function SettingsPage() {
   const settings = useSettings();
   const [storage, setStorage] = useState<{ usage: number; quota: number } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
+  const restoreInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     void storageEstimate().then(setStorage);
@@ -29,38 +31,53 @@ export function SettingsPage() {
   const exportEverything = async () => {
     setBusy(true);
     try {
-      const db = await getDB();
-      const [projects, images, annotations, versions, models] = await Promise.all([
-        db.getAll('projects'),
-        db.getAll('images'),
-        db.getAll('annotations'),
-        db.getAll('versions'),
-        db.getAll('models'),
-      ]);
-      const payload = {
-        format: 'openlabel-workspace',
-        version: 1,
-        exportedAt: new Date().toISOString(),
-        projects,
-        images: images.map(({ descriptor: _descriptor, ...rest }) => rest),
-        annotations,
-        versions,
-        models,
-      };
-      downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), 'openlabel-workspace.json');
-      notify({ title: t('settings.exportAll'), tone: 'success' });
+      const { payload, omittedBlobs } = await exportWorkspaceSnapshot();
+      downloadBlob(new Blob([JSON.stringify(payload)], { type: 'application/json' }), 'openlabel-workspace.json');
+      notify({
+        title: t('settings.exportAll'),
+        description: omittedBlobs > 0 ? t('settings.exportMetaOnly', { count: omittedBlobs }) : undefined,
+        tone: omittedBlobs > 0 ? 'info' : 'success',
+      });
+    } catch (error) {
+      notify({ title: error instanceof Error ? error.message : String(error), tone: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const importEverything = async (file: File) => {
+    setBusy(true);
+    try {
+      const summary = await importWorkspaceSnapshot(file);
+      setStorage(await storageEstimate());
+      notify({
+        title: t('settings.importAll'),
+        description: t('settings.importSummary', {
+          projects: summary.projects,
+          images: summary.images,
+          annotations: summary.annotations,
+        }),
+        tone: 'success',
+      });
+    } catch (error) {
+      notify({
+        title: t('settings.importInvalid'),
+        description: error instanceof Error ? error.message : String(error),
+        tone: 'error',
+      });
     } finally {
       setBusy(false);
     }
   };
 
   const deleteEverything = async () => {
-    if (!window.confirm(t('settings.deleteAllConfirm'))) return;
     setBusy(true);
     try {
       const projects = await listProjects();
       for (const project of projects) await deleteProject(project.id);
+      setStorage(await storageEstimate());
       notify({ title: t('settings.deleteAll'), tone: 'info' });
+      setConfirmDeleteAll(false);
     } finally {
       setBusy(false);
     }
@@ -86,8 +103,10 @@ export function SettingsPage() {
                 return (
                   <label
                     key={theme.value}
-                    className={`flex cursor-pointer flex-col items-center gap-1 rounded-lg border p-3 text-xs ${
-                      settings.theme === theme.value ? 'border-[var(--accent)] bg-[color-mix(in_oklab,var(--accent)_8%,transparent)]' : 'border-[var(--border)]'
+                    className={`flex cursor-pointer flex-col items-center gap-1 rounded-lg border p-3 text-xs transition-colors ${
+                      settings.theme === theme.value
+                        ? 'border-[var(--accent)] bg-[var(--accent-subtle)] font-medium text-[var(--accent-subtle-fg)]'
+                        : 'border-[var(--border)] hover:border-[var(--border-strong)]'
                     }`}
                   >
                     <input
@@ -162,9 +181,29 @@ export function SettingsPage() {
               {t('settings.exportAll')}
             </Button>
             <Button
+              variant="secondary"
+              icon={<Upload className="size-4" aria-hidden />}
+              onClick={() => restoreInputRef.current?.click()}
+              disabled={busy}
+            >
+              {t('settings.importAll')}
+            </Button>
+            <input
+              ref={restoreInputRef}
+              type="file"
+              accept="application/json,.json"
+              className="sr-only"
+              aria-label={t('settings.importAll')}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = '';
+                if (file) void importEverything(file);
+              }}
+            />
+            <Button
               variant="danger"
               icon={<Trash2 className="size-4" aria-hidden />}
-              onClick={() => void deleteEverything()}
+              onClick={() => setConfirmDeleteAll(true)}
               disabled={busy}
             >
               {t('settings.deleteAll')}
@@ -192,6 +231,17 @@ export function SettingsPage() {
           </p>
         </Card>
       </div>
+
+      <ConfirmDialog
+        open={confirmDeleteAll}
+        onOpenChange={setConfirmDeleteAll}
+        title={t('settings.deleteAll')}
+        description={t('settings.deleteAllConfirm')}
+        confirmLabel={t('common.delete')}
+        cancelLabel={t('common.cancel')}
+        loading={busy}
+        onConfirm={deleteEverything}
+      />
     </Page>
   );
 }

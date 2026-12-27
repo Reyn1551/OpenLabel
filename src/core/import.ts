@@ -4,6 +4,10 @@ import { computeDescriptor, computePHash, decodeImage, makeThumbnail } from './i
 import { putImages, uid, now } from './repo';
 
 export const MAX_IMAGE_BYTES = 40 * 1024 * 1024;
+export const MAX_ZIP_BYTES = 250 * 1024 * 1024;
+export const MAX_ZIP_ENTRIES = 2000;
+export const MAX_ZIP_UNCOMPRESSED_BYTES = 500 * 1024 * 1024;
+export const URL_FETCH_TIMEOUT_MS = 15_000;
 const IMAGE_EXTENSIONS = /\.(png|jpe?g|webp|gif|bmp|avif)$/i;
 const IMAGE_MIMES = /^image\/(png|jpeg|webp|gif|bmp|avif)$/i;
 
@@ -25,7 +29,7 @@ async function sha256(blob: Blob): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function isImageFile(file: File): boolean {
+export function isImageFile(file: File): boolean {
   return IMAGE_MIMES.test(file.type) || IMAGE_EXTENSIONS.test(file.name);
 }
 
@@ -94,6 +98,10 @@ export async function importFiles(
         errors.push({ name: file.name, message: 'Unsupported file type' });
         continue;
       }
+      if (file.size === 0) {
+        errors.push({ name: file.name, message: 'File is empty (0 bytes)' });
+        continue;
+      }
       if (file.size > MAX_IMAGE_BYTES) {
         errors.push({ name: file.name, message: 'File is larger than the 40 MB limit' });
         continue;
@@ -116,14 +124,48 @@ export async function importFiles(
 
 /** Expands a zip archive (folders are flattened, junk entries ignored). */
 export async function filesFromZip(zip: File): Promise<File[]> {
+  if (zip.size === 0) throw new Error('ZIP archive is empty (0 bytes)');
+  if (zip.size > MAX_ZIP_BYTES) {
+    throw new Error(`ZIP archive is larger than the ${Math.round(MAX_ZIP_BYTES / (1024 * 1024))} MB limit`);
+  }
   const buffer = new Uint8Array(await zip.arrayBuffer());
-  const entries = unzipSync(buffer);
+  let entryCount = 0;
+  let totalBytes = 0;
+  const entries = unzipSync(buffer, {
+    filter(file) {
+      if (file.name.endsWith('/') || file.name.endsWith('\\')) return false;
+      const base = file.name.split(/[\\/]/).pop() ?? file.name;
+      if (base.startsWith('.') || file.name.includes('__MACOSX')) return false;
+      if (!IMAGE_EXTENSIONS.test(base)) return false;
+      entryCount += 1;
+      if (entryCount > MAX_ZIP_ENTRIES) {
+        throw new Error(`ZIP archive exceeds the ${MAX_ZIP_ENTRIES}-file limit`);
+      }
+      if (file.originalSize > MAX_IMAGE_BYTES) {
+        throw new Error(`ZIP entry "${base}" exceeds the 40 MB per-image limit`);
+      }
+      totalBytes += file.originalSize;
+      if (totalBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
+        throw new Error(
+          `ZIP archive exceeds the ${Math.round(MAX_ZIP_UNCOMPRESSED_BYTES / (1024 * 1024))} MB uncompressed limit`,
+        );
+      }
+      return true;
+    },
+  });
   const files: File[] = [];
+  let actualTotal = 0;
   for (const [path, data] of Object.entries(entries)) {
-    if (path.endsWith('/')) continue;
-    const name = path.split('/').pop() ?? path;
-    if (name.startsWith('.') || path.includes('__MACOSX')) continue;
-    if (!IMAGE_EXTENSIONS.test(name)) continue;
+    const name = path.split(/[\\/]/).pop() ?? path;
+    actualTotal += data.byteLength;
+    if (actualTotal > MAX_ZIP_UNCOMPRESSED_BYTES) {
+      throw new Error(
+        `ZIP archive exceeds the ${Math.round(MAX_ZIP_UNCOMPRESSED_BYTES / (1024 * 1024))} MB uncompressed limit`,
+      );
+    }
+    if (data.byteLength > MAX_IMAGE_BYTES) {
+      throw new Error(`ZIP entry "${name}" exceeds the 40 MB per-image limit`);
+    }
     files.push(new File([data as BlobPart], name, { type: mimeForName(name) }));
   }
   return files;
@@ -151,25 +193,28 @@ export function mimeForName(name: string): string {
 export async function filesFromDataTransfer(data: DataTransfer): Promise<File[]> {
   const items = data.items;
   const collected: File[] = [];
-  const files = Array.from(data.files);
-  const entryFiles: File[] = [];
+  let usedEntries = false;
   if (items && items.length) {
-    const readers: Promise<void>[] = [];
+    const readers: Promise<File[]>[] = [];
     for (const item of Array.from(items)) {
       if (item.kind !== 'file') continue;
       const entry = item.webkitGetAsEntry?.();
-      if (entry?.isDirectory) {
-        readers.push(
-          (async () => {
-            const dirFiles = await readDirectory(entry as FileSystemDirectoryEntry);
-            entryFiles.push(...dirFiles);
-          })(),
-        );
+      if (!entry) continue;
+      usedEntries = true;
+      if (entry.isDirectory) {
+        readers.push(readDirectory(entry as FileSystemDirectoryEntry));
+      } else if (entry.isFile) {
+        readers.push(entryFile(entry as FileSystemFileEntry).then((file) => (file ? [file] : [])));
       }
     }
-    await Promise.all(readers);
+    if (usedEntries) {
+      const batches = await Promise.all(readers);
+      for (const batch of batches) collected.push(...batch);
+    }
   }
-  collected.push(...files, ...entryFiles);
+  if (!usedEntries) {
+    collected.push(...Array.from(data.files));
+  }
   const images: File[] = [];
   for (const file of collected) {
     if (file.type === 'application/zip' || file.name.toLowerCase().endsWith('.zip')) {
@@ -225,10 +270,27 @@ export async function importFromUrls(
     const url = urls[index];
     options.onProgress?.({ done: index, total: urls.length, message: url });
     try {
-      const response = await fetch(url);
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        throw new Error('Invalid URL');
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('Only http and https URLs are allowed');
+      }
+      const response = await fetch(parsed.toString(), {
+        signal: AbortSignal.timeout(URL_FETCH_TIMEOUT_MS),
+      });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const contentLength = Number(response.headers.get('content-length') ?? '0');
+      if (Number.isFinite(contentLength) && contentLength > MAX_IMAGE_BYTES) {
+        throw new Error('File is larger than the 40 MB limit');
+      }
       const blob = await response.blob();
-      const name = decodeURIComponent(url.split('/').pop()?.split('?')[0] ?? `image_${index}.png`);
+      if (blob.size === 0) throw new Error('File is empty (0 bytes)');
+      if (blob.size > MAX_IMAGE_BYTES) throw new Error('File is larger than the 40 MB limit');
+      const name = decodeURIComponent(parsed.pathname.split('/').pop() || `image_${index}.png`);
       const built = await buildImageRecord(projectId, name, blob, batchId, known);
       if (!built) {
         skipped += 1;

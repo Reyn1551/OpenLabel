@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { useOutletContext } from 'react-router-dom';
-import { Copy, Download, ImageUp, Play, Plus } from 'lucide-react';
+import { Link, useOutletContext } from 'react-router-dom';
+import { ArrowRight, Copy, Download, ImageUp, Play, Plus } from 'lucide-react';
 import type { ImageMeta, ModelBundle, Prediction, Project } from '@/core/types';
 import { getImageBlob, listImages, listModels } from '@/core/repo';
+import { isImageFile, MAX_IMAGE_BYTES } from '@/core/import';
 import { autoLabelClient } from '@/autolabel/client';
 import { useT, useToast } from '@/ui/i18n';
 import { copyText } from '@/lib/clipboard';
@@ -108,6 +109,15 @@ export function DeployPage() {
           title={t('deploy.noModel')}
           description={t('autolabel.noModelHelp')}
           icon={<Play className="size-5" aria-hidden />}
+          action={
+            <Link
+              to={`/projects/${project.id}/annotate?tab=autolabel`}
+              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-medium text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)]"
+            >
+              {t('deploy.goTrain')}
+              <ArrowRight className="size-3.5" aria-hidden />
+            </Link>
+          }
         />
       </Page>
     );
@@ -149,6 +159,11 @@ export function DeployPage() {
               onChange={(event) => {
                 const next = event.target.files?.[0] ?? null;
                 event.target.value = '';
+                if (!next) return;
+                if (!isImageFile(next) || next.size === 0 || next.size > MAX_IMAGE_BYTES) {
+                  notify({ title: t('deploy.invalidImage'), tone: 'error' });
+                  return;
+                }
                 setFile(next);
                 setPredictions(null);
               }}
@@ -177,7 +192,13 @@ export function DeployPage() {
           </div>
 
           <div className="checkerboard grid min-h-64 place-items-center overflow-hidden rounded-lg border border-[var(--border)]">
-            <PreviewCanvas file={file} imageId={file ? null : selectedId} url={previewUrl} predictions={predictions} />
+            <PreviewCanvas
+              file={file}
+              imageId={file ? null : selectedId}
+              url={previewUrl}
+              predictions={predictions}
+              classes={model.classes}
+            />
           </div>
           {latency !== null ? (
             <p className="text-xs text-[var(--muted)]">
@@ -261,11 +282,13 @@ function PreviewCanvas({
   imageId,
   url,
   predictions,
+  classes,
 }: {
   file: File | null;
   imageId: string | null;
   url: string | null;
   predictions: Prediction[] | null;
+  classes: ModelBundle['classes'];
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [bitmap, setBitmap] = useState<ImageBitmap | null>(null);
@@ -279,12 +302,16 @@ function PreviewCanvas({
         setBitmap(null);
         return;
       }
-      const loaded = await createImageBitmap(blob);
-      if (cancelled) {
-        loaded.close();
-        return;
+      try {
+        const loaded = await createImageBitmap(blob);
+        if (cancelled) {
+          loaded.close();
+          return;
+        }
+        setBitmap(loaded);
+      } catch {
+        if (!cancelled) setBitmap(null);
       }
-      setBitmap(loaded);
     })();
     return () => {
       cancelled = true;
@@ -314,32 +341,61 @@ function PreviewCanvas({
     const offsetY = (height - drawH) / 2;
     ctx.drawImage(bitmap, offsetX, offsetY, drawW, drawH);
     if (!predictions || predictions.length === 0) return;
+    const classMap = new Map(classes.map((cls) => [cls.id, cls]));
     for (const prediction of predictions) {
+      const cls = classMap.get(prediction.classId);
+      const color = cls?.color || '#1652e8';
+      const label = `${cls?.name ?? prediction.classId} ${Math.round(prediction.score * 100)}%`;
       ctx.save();
-      ctx.strokeStyle = '#8b7cff';
-      ctx.fillStyle = 'rgba(139, 124, 255, 0.16)';
-      ctx.lineWidth = 2;
       const geometry = prediction.geometry;
-      if (geometry.kind === 'bbox') {
-        const x = offsetX + geometry.x * scale;
-        const y = offsetY + geometry.y * scale;
-        ctx.fillRect(x, y, geometry.width * scale, geometry.height * scale);
-        ctx.strokeRect(x, y, geometry.width * scale, geometry.height * scale);
-      } else if (geometry.kind === 'polygon') {
-        ctx.beginPath();
-        geometry.points.forEach((point, index) => {
-          const x = offsetX + point.x * scale;
-          const y = offsetY + point.y * scale;
-          if (index === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        });
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      }
+      let anchorX = offsetX;
+      let anchorY = offsetY;
+      const drawShape = () => {
+        if (geometry.kind === 'bbox') {
+          const x = offsetX + geometry.x * scale;
+          const y = offsetY + geometry.y * scale;
+          const w = geometry.width * scale;
+          const h = geometry.height * scale;
+          anchorX = x;
+          anchorY = y;
+          ctx.beginPath();
+          ctx.rect(x, y, w, h);
+        } else if (geometry.kind === 'polygon' && geometry.points.length > 0) {
+          anchorX = offsetX + geometry.points[0].x * scale;
+          anchorY = offsetY + geometry.points[0].y * scale;
+          ctx.beginPath();
+          geometry.points.forEach((point, index) => {
+            const x = offsetX + point.x * scale;
+            const y = offsetY + point.y * scale;
+            if (index === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          });
+          ctx.closePath();
+        }
+      };
+      drawShape();
+      ctx.fillStyle = `color-mix(in oklab, ${color} 16%, transparent)`;
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+      ctx.stroke();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+      ctx.font = '600 12px ui-sans-serif, system-ui, sans-serif';
+      const chipW = ctx.measureText(label).width + 10;
+      const chipH = 18;
+      const chipY = Math.max(0, anchorY - chipH - 2);
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.roundRect(anchorX, chipY, chipW, chipH, 4);
+      ctx.fill();
+      ctx.fillStyle = '#0b0d12';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, anchorX + 5, chipY + chipH / 2 + 0.5);
       ctx.restore();
     }
-  }, [bitmap, predictions]);
+  }, [bitmap, predictions, classes]);
 
   if (!file && !imageId) {
     return <p className="p-6 text-xs text-[var(--muted)]">{url ? '' : 'Select an image to preview'}</p>;

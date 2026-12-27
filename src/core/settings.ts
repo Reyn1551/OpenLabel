@@ -14,7 +14,7 @@ export interface AppSettings {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  theme: 'system',
+  theme: 'light',
   locale: 'en',
   density: 'comfortable',
   reduceMotion: 'system',
@@ -22,13 +22,28 @@ export const DEFAULT_SETTINGS: AppSettings = {
 };
 
 const MIRROR_KEY = 'openlabel.settings';
+const VALID_THEMES = new Set<ThemeMode>(['system', 'light', 'dark']);
+const VALID_LOCALES = new Set<Locale>(['en', 'id']);
+const VALID_DENSITIES = new Set<Density>(['comfortable', 'compact']);
+
+export function sanitizeSettings(raw: unknown): AppSettings {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { ...DEFAULT_SETTINGS };
+  const record = raw as Record<string, unknown>;
+  return {
+    theme: VALID_THEMES.has(record.theme as ThemeMode) ? (record.theme as ThemeMode) : DEFAULT_SETTINGS.theme,
+    locale: VALID_LOCALES.has(record.locale as Locale) ? (record.locale as Locale) : DEFAULT_SETTINGS.locale,
+    density: VALID_DENSITIES.has(record.density as Density) ? (record.density as Density) : DEFAULT_SETTINGS.density,
+    reduceMotion: record.reduceMotion === 'on' || record.reduceMotion === 'system' ? record.reduceMotion : DEFAULT_SETTINGS.reduceMotion,
+    showConfidence: typeof record.showConfidence === 'boolean' ? record.showConfidence : DEFAULT_SETTINGS.showConfidence,
+  };
+}
 
 /** Reads the synchronous mirror so the first paint has the right theme. */
 export function readMirroredSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(MIRROR_KEY);
     if (!raw) return DEFAULT_SETTINGS;
-    return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<AppSettings>) };
+    return sanitizeSettings(JSON.parse(raw));
   } catch {
     return DEFAULT_SETTINGS;
   }
@@ -56,8 +71,8 @@ export const useSettings = create<SettingsStore>((set, get) => ({
   ...DEFAULT_SETTINGS,
   hydrated: false,
   hydrate: async () => {
-    const stored = await getMeta<AppSettings>('settings');
-    const settings = { ...DEFAULT_SETTINGS, ...stored };
+    const stored = await getMeta<unknown>('settings');
+    const settings = sanitizeSettings(stored);
     applySettingsToDocument(settings);
     set({ ...settings, hydrated: true });
   },

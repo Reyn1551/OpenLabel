@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
-import { useOutletContext } from 'react-router-dom';
-import { AlertTriangle, CheckCircle2, Copy, Images, Layers } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useOutletContext } from 'react-router-dom';
+import { AlertTriangle, ArrowRight, CheckCircle2, Copy, Images, Layers } from 'lucide-react';
 import type { ImageMeta, Project } from '@/core/types';
 import { assignSplit, listAnnotations, listImages } from '@/core/repo';
 import { buildHealthReport, type HealthReport } from '@/core/health';
@@ -32,6 +32,11 @@ export function HealthPage() {
     };
   }, [project]);
 
+  const imageNameMap = useMemo(
+    () => new Map((images ?? []).map((image) => [image.id, image.name])),
+    [images],
+  );
+
   if (!report || !images) {
     return (
       <div className="grid h-full place-items-center">
@@ -44,16 +49,49 @@ export function HealthPage() {
 
   return (
     <Page>
-      <header className="mb-5">
-        <h1 className="text-xl font-semibold">{t('health.title')}</h1>
-        <p className="mt-1 text-sm text-[var(--muted)]">{t('health.subtitle')}</p>
+      <header className="mb-5 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold">{t('health.title')}</h1>
+          <p className="mt-1 text-sm text-[var(--muted)]">{t('health.subtitle')}</p>
+        </div>
+        {report.unannotatedImages > 0 ? (
+          <Link
+            to={`/projects/${project.id}/annotate?filter=unlabeled`}
+            className="inline-flex h-9 items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)]"
+          >
+            {t('health.reviewUnannotated')}
+            <ArrowRight className="size-3.5" aria-hidden />
+          </Link>
+        ) : (
+          <Link
+            to={`/projects/${project.id}/annotate`}
+            className="inline-flex h-9 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-3 text-xs font-medium text-[var(--fg)] transition-colors hover:bg-[var(--surface-2)]"
+          >
+            {t('health.openStudio')}
+            <ArrowRight className="size-3.5" aria-hidden />
+          </Link>
+        )}
       </header>
 
-      <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="mb-4 grid divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--surface)] sm:grid-cols-2 lg:grid-cols-4 lg:divide-x lg:divide-y-0">
         <Stat label={t('health.images')} value={report.imageCount} icon={<Images className="size-4" aria-hidden />} />
         <Stat label={t('health.annotations')} value={report.annotationCount} icon={<Layers className="size-4" aria-hidden />} />
         <Stat label={t('health.annotated')} value={report.annotatedImages} />
-        <Stat label={t('health.unannotated')} value={report.unannotatedImages} tone={report.unannotatedImages > 0 ? 'warning' : 'success'} />
+        {report.unannotatedImages > 0 ? (
+          <Link
+            to={`/projects/${project.id}/annotate?filter=unlabeled`}
+            className="block transition-colors hover:bg-[var(--surface-2)]/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
+          >
+            <Stat
+              label={t('health.unannotated')}
+              value={report.unannotatedImages}
+              tone="warning"
+              actionHint={t('health.reviewUnannotated')}
+            />
+          </Link>
+        ) : (
+          <Stat label={t('health.unannotated')} value={report.unannotatedImages} tone="success" />
+        )}
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -151,7 +189,13 @@ export function HealthPage() {
                   <p className="mb-1 text-[11px] text-[var(--muted)]">{t('health.duplicateGroup')}</p>
                   <div className="flex gap-1.5">
                     {group.imageIds.slice(0, 5).map((id) => (
-                      <DuplicateThumb key={id} imageId={id} />
+                      <DuplicateThumb
+                        key={id}
+                        projectId={project.id}
+                        imageId={id}
+                        name={imageNameMap.get(id) ?? id}
+                        label={t('health.openImage', { name: imageNameMap.get(id) ?? id })}
+                      />
                     ))}
                   </div>
                 </li>
@@ -183,34 +227,57 @@ function Stat({
   value,
   icon,
   tone,
+  actionHint,
 }: {
   label: string;
   value: number;
   icon?: React.ReactNode;
   tone?: 'success' | 'warning';
+  actionHint?: string;
 }) {
   return (
-    <Card className="flex items-center gap-3">
-      {icon ? <span className="grid size-9 place-items-center rounded-lg bg-[var(--surface-2)]">{icon}</span> : null}
-      <div>
+    <div className="flex items-center gap-3 p-4">
+      {icon ? <span className="grid size-9 place-items-center rounded-lg bg-[var(--surface-2)] text-[var(--muted)]">{icon}</span> : null}
+      <div className="min-w-0 flex-1">
         <p className="text-[11px] uppercase tracking-wide text-[var(--muted)]">{label}</p>
         <p
-          className={`font-mono text-xl font-semibold ${
+          className={`font-mono text-xl font-semibold tabular-nums ${
             tone === 'warning' ? 'text-[var(--warning)]' : tone === 'success' ? 'text-[var(--success)]' : ''
           }`}
         >
           {value}
         </p>
+        {actionHint ? (
+          <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent)]">
+            {actionHint}
+            <ArrowRight className="size-3" aria-hidden />
+          </p>
+        ) : null}
       </div>
-    </Card>
+    </div>
   );
 }
 
-function DuplicateThumb({ imageId }: { imageId: string }) {
+function DuplicateThumb({
+  projectId,
+  imageId,
+  name,
+  label,
+}: {
+  projectId: string;
+  imageId: string;
+  name: string;
+  label: string;
+}) {
   const url = useThumb(imageId);
   return (
-    <span className="block size-14 overflow-hidden rounded border border-[var(--border)] bg-[var(--surface-2)]">
+    <Link
+      to={`/projects/${projectId}/annotate?image=${encodeURIComponent(imageId)}`}
+      aria-label={label}
+      title={name}
+      className="block size-14 overflow-hidden rounded border border-[var(--border)] bg-[var(--surface-2)] transition-colors hover:border-[var(--accent)]"
+    >
       {url ? <img src={url} alt="" className="size-full object-cover" /> : null}
-    </span>
+    </Link>
   );
 }

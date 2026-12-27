@@ -58,6 +58,39 @@ export async function pickImageFolder(): Promise<{ files: File[]; cancelled: boo
   }
 }
 
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/** Validates a relative export path and rejects traversal or control characters. */
+export function sanitizeRelativeExportPath(path: string): string[] {
+  if (typeof path !== 'string' || path.length === 0) {
+    throw new Error('Export path must not be empty');
+  }
+  if (path.includes('\\') || hasControlChar(path)) {
+    throw new Error(`Invalid character in export path: "${path}"`);
+  }
+  if (path.startsWith('/') || /^[A-Za-z]:/u.test(path)) {
+    throw new Error(`Absolute export path is not allowed: "${path}"`);
+  }
+  const rawParts = path.split('/');
+  const parts: string[] = [];
+  for (const part of rawParts) {
+    if (!part || part === '.' || part === '..') {
+      throw new Error(`Unsafe segment in export path: "${path}"`);
+    }
+    if (part.endsWith('.') || part.endsWith(' ')) {
+      throw new Error(`Invalid trailing character in export path: "${path}"`);
+    }
+    parts.push(part);
+  }
+  return parts;
+}
+
 /** Writes export files into a folder the user picks (read-write permission). */
 export async function saveFilesToFolder(
   files: { path: string; data: Uint8Array | string }[],
@@ -74,7 +107,7 @@ export async function saveFilesToFolder(
   }
   let saved = 0;
   for (const file of files) {
-    const parts = file.path.split('/').filter(Boolean);
+    const parts = sanitizeRelativeExportPath(file.path);
     const filename = parts.pop();
     if (!filename) continue;
     let target = directory;

@@ -99,8 +99,8 @@ export default defineConfig(({ command }) => ({
         short_name: 'OpenLabel',
         description:
           'Annotate a handful of images, then let few-shot auto-labeling finish the dataset. Runs entirely on your device.',
-        theme_color: '#0b0d12',
-        background_color: '#0b0d12',
+        theme_color: '#f4f6f9',
+        background_color: '#f4f6f9',
         display: 'standalone',
         start_url: '.',
         scope: '.',

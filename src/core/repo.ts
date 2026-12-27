@@ -51,12 +51,22 @@ export async function createProject(input: {
 }): Promise<Project> {
   const db = await getDB();
   const timestamp = now();
+  const seen = new Set<string>();
+  const uniqueClasses: string[] = [];
+  for (const raw of input.classes ?? []) {
+    const clean = raw.trim().slice(0, 64);
+    const key = clean.toLowerCase();
+    if (!clean || seen.has(key)) continue;
+    seen.add(key);
+    uniqueClasses.push(clean);
+    if (uniqueClasses.length >= 100) break;
+  }
   const project: Project = {
     id: uid('prj'),
-    name: input.name.trim() || 'Untitled project',
+    name: input.name.trim().slice(0, 120) || 'Untitled project',
     type: input.type,
-    description: input.description?.trim() ?? '',
-    classes: (input.classes ?? []).filter(Boolean).map((name, index) => ({
+    description: (input.description ?? '').trim().slice(0, 500),
+    classes: uniqueClasses.map((name, index) => ({
       id: uid('cls'),
       name,
       color: classColor(index),
@@ -398,18 +408,32 @@ export interface ProjectSummary {
   annotationCount: number;
   versionCount: number;
   modelCount: number;
+  previewImageIds: string[];
+  latestF1?: number;
 }
 
 export async function projectSummaries(): Promise<ProjectSummary[]> {
+  const db = await getDB();
   const projects = await listProjects();
   const summaries = await Promise.all(
-    projects.map(async (project) => ({
-      project,
-      imageCount: await countImages(project.id),
-      annotationCount: await countAnnotations(project.id),
-      versionCount: (await listVersions(project.id)).length,
-      modelCount: (await listModels(project.id)).length,
-    })),
+    projects.map(async (project) => {
+      const [imageKeys, annotationCount, versions, models] = await Promise.all([
+        db.getAllKeysFromIndex('images', 'by-project', project.id),
+        countAnnotations(project.id),
+        listVersions(project.id),
+        listModels(project.id),
+      ]);
+      const latestModel = models[0];
+      return {
+        project,
+        imageCount: imageKeys.length,
+        annotationCount,
+        versionCount: versions.length,
+        modelCount: models.length,
+        previewImageIds: imageKeys.slice(0, 4),
+        latestF1: latestModel && latestModel.metrics.evaluated > 0 ? latestModel.metrics.f1 : undefined,
+      };
+    }),
   );
   return summaries;
 }
