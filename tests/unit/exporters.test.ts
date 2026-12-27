@@ -3,12 +3,15 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   augmentGeometry,
   buildExport,
+  defaultFormatForProject,
+  EXPORT_FORMATS,
   preprocessLayout,
   transformGeometryForPreprocess,
   zipExport,
   type ExportFile,
   type ExportInput,
 } from '@/core/exporters';
+import { sanitizeRelativeExportPath } from '@/core/fs-access';
 import { DEFAULT_AUGMENT, DEFAULT_AUTO_LABEL, DEFAULT_PREPROCESS } from '@/core/types';
 import type { Annotation, ImageMeta, Project, SplitName } from '@/core/types';
 
@@ -512,5 +515,160 @@ describe('zipExport', () => {
       ['ImageSets/Main/test.txt', 'ImageSets/Main/train.txt', 'ImageSets/Main/val.txt', 'annotations/cat.xml', 'annotations/dog.xml'].sort(),
     );
     expect(strFromU8(entries['annotations/cat.xml'])).toBe(textFile(files, 'annotations/cat.xml'));
+  });
+});
+
+describe('multi-model training exports', () => {
+  it('maps each project type to the right default format and exposes metadata', () => {
+    expect(defaultFormatForProject('object-detection')).toBe('yolo');
+    expect(defaultFormatForProject('instance-segmentation')).toBe('yolo-seg');
+    expect(defaultFormatForProject('keypoint')).toBe('yolo-pose');
+    expect(defaultFormatForProject('classification')).toBe('yolo-cls');
+    expect(EXPORT_FORMATS).toHaveLength(11);
+    expect(EXPORT_FORMATS.find((item) => item.value === 'yolo')?.snippet).toContain('yolo26n.pt');
+  });
+
+  it('exports YOLO26 pose with kpt_shape, normalized keypoints, and padding', async () => {
+    const poseProject: Project = {
+      ...project,
+      type: 'keypoint',
+      classes: [{ id: 'cls_person', name: 'person', color: '#1652e8', keypoints: ['nose', 'left_eye', 'right_eye'] }],
+    };
+    const poseAnn: Annotation = {
+      ...catBox,
+      id: 'ann_pose',
+      classId: 'cls_person',
+      geometry: {
+        kind: 'keypoints',
+        points: [
+          { x: 50, y: 20 },
+          { x: 90, y: 40 },
+        ],
+      },
+    };
+    const { files, warnings } = await buildExport(
+      makeInput({ project: poseProject, images: [catImage], annotations: [poseAnn] }),
+      'yolo-pose',
+    );
+    const yaml = textFile(files, 'data.yaml');
+    expect(yaml).toContain('kpt_shape: [3, 3]');
+    expect(yaml).toContain('nc: 1');
+    const row = textFile(files, 'labels/train/cat.txt').trim();
+    const parts = row.split(' ');
+    expect(parts).toHaveLength(5 + 3 * 3);
+    expect(parts[0]).toBe('0');
+    expect(parts.slice(5, 11)).toEqual(['0.250000', '0.200000', '2', '0.450000', '0.400000', '2']);
+    expect(parts.slice(11, 14)).toEqual(['0.000000', '0.000000', '0']);
+    expect(warnings).toHaveLength(0);
+
+    // Non-keypoint annotation gets padded with hidden keypoints and a warning.
+    const mixed = await buildExport(
+      makeInput({ project: poseProject, images: [catImage], annotations: [{ ...catBox, classId: 'cls_person' }] }),
+      'yolo-pose',
+    );
+    expect(mixed.warnings.some((w) => w.includes('yolo-pose'))).toBe(true);
+    expect(textFile(mixed.files, 'labels/train/cat.txt').trim().split(' ').slice(5)).toEqual([
+      '0.000000', '0.000000', '0', '0.000000', '0.000000', '0', '0.000000', '0.000000', '0',
+    ]);
+  });
+
+  it('exports YOLO26-cls / ImageFolder with safe class dirs, val split, and warnings', async () => {
+    const clsProject: Project = {
+      ...project,
+      type: 'classification',
+      classes: [
+        { id: 'cls_cat', name: '../evil=1', color: '#f97316' },
+        { id: 'cls_dog', name: 'dog & <pal>', color: '#3b82f6' },
+      ],
+    };
+    const validImage = makeImage({ id: 'img_val', name: 'val.png', width: 100, height: 100 });
+    const unlabeled = makeImage({ id: 'img_empty', name: 'empty.png', width: 100, height: 100 });
+    const valAnn: Annotation = { ...catBox, id: 'ann_val', imageId: validImage.id, classId: 'cls_dog' };
+    const extraAnn: Annotation = { ...catBox, id: 'ann_extra', imageId: catImage.id, classId: 'cls_dog' };
+
+    const { files, warnings } = await buildExport(
+      makeInput({
+        project: clsProject,
+        images: [catImage, validImage, unlabeled],
+        annotations: [catBox, extraAnn, valAnn],
+        splitOf: (img) => (img.id === validImage.id ? 'valid' : img.id === unlabeled.id ? 'test' : 'train'),
+      }),
+      'yolo-cls',
+    );
+    expect(textFile(files, 'data.yaml')).toContain('val: val');
+    expect(textFile(files, 'classes.txt')).toBe('../evil=1\ndog & <pal>\n');
+    const manifest = textFile(files, 'manifest.csv').trimEnd().split('\n');
+    expect(manifest[0]).toBe('split,class,file_name');
+    expect(manifest[1]).toBe('train,../evil=1,train/class_0/cat.png');
+    expect(manifest[2]).toContain('val,');
+    for (const line of manifest.slice(1)) {
+      const filePath = line.split(',')[2];
+      expect(() => sanitizeRelativeExportPath(filePath)).not.toThrow();
+    }
+    expect(warnings.some((w) => w.includes('unlabeled'))).toBe(true);
+    expect(warnings.some((w) => w.includes('2 classes'))).toBe(true);
+  });
+
+  it('exports RF-DETR split COCO JSON files per split', async () => {
+    const { files } = await buildExport(makeInput(), 'coco-splits');
+    const train = jsonFile<CocoDocument>(files, 'train/_annotations.coco.json');
+    const valid = jsonFile<CocoDocument>(files, 'valid/_annotations.coco.json');
+    const test = jsonFile<CocoDocument>(files, 'test/_annotations.coco.json');
+    expect(train.images).toHaveLength(1);
+    expect(train.images[0].file_name).toBe('cat.png');
+    expect(train.annotations[0].bbox).toEqual([20, 25, 60, 50]);
+    expect(valid.images).toHaveLength(0);
+    expect(test.images).toHaveLength(1);
+    expect(test.images[0].file_name).toBe('dog.png');
+  });
+
+  it('exports Hugging Face ImageFolder metadata.jsonl and classes.json', async () => {
+    const valImage = makeImage({ id: 'img_val', name: 'valid_cat.png', width: 200, height: 100 });
+    const valAnn: Annotation = { ...catBox, id: 'ann_val', imageId: valImage.id };
+    const { files } = await buildExport(
+      makeInput({
+        images: [catImage, valImage, dogImage],
+        annotations: [catBox, valAnn, dogPolygon],
+        splitOf: (img) => (img.id === valImage.id ? 'valid' : img.id === dogImage.id ? 'test' : 'train'),
+      }),
+      'hf-imagefolder',
+    );
+    const classes = jsonFile<{ id2label: Record<string, string>; label2id: Record<string, number> }>(
+      files,
+      'classes.json',
+    );
+    expect(classes.id2label).toEqual({ '0': 'cat', '1': 'dog & <pal>' });
+    expect(classes.label2id).toEqual({ cat: 0, 'dog & <pal>': 1 });
+
+    const trainRow = JSON.parse(textFile(files, 'train/metadata.jsonl').trim()) as {
+      file_name: string;
+      objects: { bbox: number[][]; categories: number[]; category_names: string[] };
+    };
+    expect(trainRow.file_name).toBe('cat.png');
+    expect(trainRow.objects.bbox).toEqual([[20, 25, 60, 50]]);
+    expect(trainRow.objects.categories).toEqual([0]);
+    expect(textFile(files, 'validation/metadata.jsonl')).toContain('valid_cat.png');
+    expect(textFile(files, 'test/metadata.jsonl')).toContain('dog.png');
+  });
+
+  it('exports Apple CreateML JSON with center-origin pixel coordinates', async () => {
+    const { files } = await buildExport(makeInput(), 'createml');
+    const train = jsonFile<{ image: string; annotations: { label: string; coordinates: { x: number; y: number; width: number; height: number } }[] }[]>(
+      files,
+      'train/_annotations.createml.json',
+    );
+    expect(train).toEqual([
+      {
+        image: 'cat.png',
+        annotations: [
+          { label: 'cat', coordinates: { x: 50, y: 50, width: 60, height: 50 } },
+        ],
+      },
+    ]);
+    const test = jsonFile<{ image: string; annotations: { label: string; coordinates: { x: number; y: number; width: number; height: number } }[] }[]>(
+      files,
+      'test/_annotations.createml.json',
+    );
+    expect(test[0].annotations[0].coordinates).toEqual({ x: 50, y: 50, width: 80, height: 80 });
   });
 });

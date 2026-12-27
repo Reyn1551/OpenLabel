@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useOutletContext, useParams } from 'react-router-dom';
-import { Archive, Download, Plus, Trash2 } from 'lucide-react';
+import { Archive, Copy, Download, Plus, Trash2 } from 'lucide-react';
 import type {
   Annotation,
   AugmentationConfig,
@@ -22,22 +22,20 @@ import {
   saveProject,
   saveVersion,
 } from '@/core/repo';
-import { buildExport, zipExport, type ExportFormat } from '@/core/exporters';
+import {
+  buildExport,
+  defaultFormatForProject,
+  EXPORT_FORMATS,
+  zipExport,
+  type ExportFormat,
+} from '@/core/exporters';
+import { copyText } from '@/lib/clipboard';
 import { directoryPickerSupport, saveFilesToFolder } from '@/core/fs-access';
 import { useT, useToast } from '@/ui/i18n';
 import { Badge, Button, Card, Checkbox, EmptyState, Field, Input, Textarea } from '@/ui/primitives';
-import { Dialog, Select, Slider, Switch } from '@/ui/heavy';
+import { ConfirmDialog, Dialog, Select, Slider, Switch } from '@/ui/heavy';
 import { Page } from '@/features/shell/AppShell';
 import { downloadBlob, formatDate, formatPercent, safeFilename } from '@/lib/utils';
-
-const FORMATS: { value: ExportFormat; label: string }[] = [
-  { value: 'yolo', label: 'YOLO (Ultralytics / YOLOv8)' },
-  { value: 'yolo-seg', label: 'YOLO segmentation' },
-  { value: 'coco', label: 'COCO JSON' },
-  { value: 'voc', label: 'Pascal VOC XML' },
-  { value: 'csv', label: 'CSV' },
-  { value: 'openlabel', label: 'OpenLabel JSON' },
-];
 
 export function VersionsPage() {
   const { project } = useOutletContext<{ project: Project }>();
@@ -49,6 +47,7 @@ export function VersionsPage() {
   const [versions, setVersions] = useState<DatasetVersion[]>([]);
   const [creating, setCreating] = useState(false);
   const [exporting, setExporting] = useState<DatasetVersion | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<DatasetVersion | null>(null);
   const [busy, setBusy] = useState(false);
 
   const refresh = async () => {
@@ -80,18 +79,18 @@ export function VersionsPage() {
         </Button>
       </header>
 
-      <Card className="mb-4 flex flex-wrap items-center gap-4 text-xs text-[var(--muted)]">
-        <span>
+      <div className="mb-4 flex flex-wrap items-center gap-4 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-xs text-[var(--muted)]">
+        <span className="tabular-nums">
           {images.length} {t('common.images')}
         </span>
-        <span>
+        <span className="tabular-nums">
           {annotations.length} {t('common.annotations')}
         </span>
-        <span>{unannotated} unannotated</span>
-        <span className="ml-auto">
+        <span className="tabular-nums">{unannotated} unannotated</span>
+        <span className="ml-auto font-mono tabular-nums">
           {t('versions.split')}: {project.split.train} / {project.split.valid} / {project.split.test}
         </span>
-      </Card>
+      </div>
 
       {versions.length === 0 ? (
         <EmptyState
@@ -153,10 +152,7 @@ export function VersionsPage() {
                     size="sm"
                     variant="ghost"
                     icon={<Trash2 className="size-4" aria-hidden />}
-                    onClick={() => {
-                      if (!window.confirm(`${t('common.delete')} v${version.number}?`)) return;
-                      void deleteVersion(version.id).then(refresh);
-                    }}
+                    onClick={() => setConfirmDelete(version)}
                   >
                     {t('common.delete')}
                   </Button>
@@ -191,6 +187,27 @@ export function VersionsPage() {
         annotations={annotations}
         onOpenChange={(open) => !open && setExporting(null)}
         onExported={(filename) => notify({ title: t('versions.export'), description: filename, tone: 'success' })}
+      />
+
+      <ConfirmDialog
+        open={confirmDelete !== null}
+        onOpenChange={(open) => !open && setConfirmDelete(null)}
+        title={confirmDelete ? `${t('common.delete')} v${confirmDelete.number}` : t('common.delete')}
+        description={confirmDelete ? `${t('common.delete')} v${confirmDelete.number} (${confirmDelete.name})?` : ''}
+        confirmLabel={t('common.delete')}
+        cancelLabel={t('common.cancel')}
+        loading={busy}
+        onConfirm={async () => {
+          if (!confirmDelete) return;
+          setBusy(true);
+          try {
+            await deleteVersion(confirmDelete.id);
+            await refresh();
+            setConfirmDelete(null);
+          } finally {
+            setBusy(false);
+          }
+        }}
       />
     </Page>
   );
@@ -233,6 +250,16 @@ function CreateVersionDialog({
   }, [open, nextNumber, project.split]);
 
   const total = split.train + split.valid + split.test;
+  const resizeActive = preprocess.resizeMode !== 'none';
+  const resizeValid =
+    !resizeActive ||
+    (Number.isInteger(preprocess.width) &&
+      Number.isInteger(preprocess.height) &&
+      preprocess.width >= 16 &&
+      preprocess.width <= 8192 &&
+      preprocess.height >= 16 &&
+      preprocess.height <= 8192);
+  const canCreate = total === 100 && resizeValid && images.length > 0;
 
   return (
     <Dialog
@@ -249,8 +276,9 @@ function CreateVersionDialog({
           <Button
             variant="primary"
             loading={busy}
-            disabled={total !== 100 || images.length === 0}
+            disabled={!canCreate}
             onClick={() => {
+              if (!canCreate) return;
               setBusy(true);
               void (async () => {
                 try {
@@ -278,12 +306,35 @@ function CreateVersionDialog({
       }
     >
       <div className="space-y-4">
+        {images.length === 0 ? (
+          <p role="alert" className="rounded-lg border border-[var(--warning)]/40 bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--fg)]">
+            {t('versions.noImagesError')}
+          </p>
+        ) : null}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label={t('versions.name')} htmlFor="version-name">
             <Input id="version-name" value={name} onChange={(event) => setName(event.target.value)} />
           </Field>
           <div className="space-y-1.5">
-            <span className="text-[13px] font-medium">{t('versions.split')}</span>
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="text-[13px] font-medium">{t('versions.split')}</span>
+              <div className="flex gap-1" aria-label={t('versions.presets')}>
+                {[
+                  { train: 70, valid: 20, test: 10 },
+                  { train: 80, valid: 10, test: 10 },
+                  { train: 90, valid: 10, test: 0 },
+                ].map((preset) => (
+                  <button
+                    key={`${preset.train}-${preset.valid}-${preset.test}`}
+                    type="button"
+                    onClick={() => setSplit(preset)}
+                    className="rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)] transition-colors hover:border-[var(--accent)] hover:text-[var(--fg)]"
+                  >
+                    {preset.train}/{preset.valid}/{preset.test}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="grid grid-cols-3 gap-1.5">
               {(['train', 'valid', 'test'] as SplitName[]).map((key) => (
                 <label key={key} className="block">
@@ -292,9 +343,15 @@ function CreateVersionDialog({
                     type="number"
                     min={0}
                     max={100}
+                    step={1}
                     value={split[key]}
                     aria-label={`${key} split percent`}
-                    onChange={(event) => setSplit({ ...split, [key]: Number(event.target.value) })}
+                    onChange={(event) => {
+                      const raw = event.target.value;
+                      const parsed = raw === '' ? 0 : Math.trunc(Number(raw));
+                      const clamped = Number.isFinite(parsed) ? Math.min(100, Math.max(0, parsed)) : 0;
+                      setSplit({ ...split, [key]: clamped });
+                    }}
                     className="h-8 text-xs"
                   />
                 </label>
@@ -313,9 +370,25 @@ function CreateVersionDialog({
         </Field>
 
         <section className="rounded-lg border border-[var(--border)] p-3">
-          <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
-            {t('versions.preprocess')}
-          </h3>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+              {t('versions.preprocess')}
+            </h3>
+            {resizeActive ? (
+              <div className="flex gap-1" aria-label={t('versions.presets')}>
+                {[512, 640, 1024].map((size) => (
+                  <button
+                    key={size}
+                    type="button"
+                    onClick={() => setPreprocess({ ...preprocess, width: size, height: size })}
+                    className="rounded border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)] transition-colors hover:border-[var(--accent)] hover:text-[var(--fg)]"
+                  >
+                    {size}×{size}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label={t('versions.resizeMode')} htmlFor="resize-mode">
               <Select<PreprocessConfig['resizeMode']>
@@ -334,8 +407,16 @@ function CreateVersionDialog({
                 <Input
                   id="resize-width"
                   type="number"
+                  min={16}
+                  max={8192}
+                  step={1}
+                  disabled={!resizeActive}
                   value={preprocess.width}
-                  onChange={(event) => setPreprocess({ ...preprocess, width: Number(event.target.value) })}
+                  onChange={(event) => {
+                    const raw = event.target.value;
+                    const parsed = raw === '' ? 0 : Math.trunc(Number(raw));
+                    setPreprocess({ ...preprocess, width: Number.isFinite(parsed) ? parsed : 0 });
+                  }}
                   className="h-8"
                 />
               </Field>
@@ -343,13 +424,26 @@ function CreateVersionDialog({
                 <Input
                   id="resize-height"
                   type="number"
+                  min={16}
+                  max={8192}
+                  step={1}
+                  disabled={!resizeActive}
                   value={preprocess.height}
-                  onChange={(event) => setPreprocess({ ...preprocess, height: Number(event.target.value) })}
+                  onChange={(event) => {
+                    const raw = event.target.value;
+                    const parsed = raw === '' ? 0 : Math.trunc(Number(raw));
+                    setPreprocess({ ...preprocess, height: Number.isFinite(parsed) ? parsed : 0 });
+                  }}
                   className="h-8"
                 />
               </Field>
             </div>
           </div>
+          {!resizeValid ? (
+            <p role="alert" className="mt-2 text-[11px] text-[var(--error)]">
+              {t('versions.resizeRangeError')}
+            </p>
+          ) : null}
           <div className="mt-3">
             <Switch
               checked={preprocess.grayscale}
@@ -463,15 +557,25 @@ function ExportDialog({
 }) {
   const { t } = useT();
   const { notify } = useToast();
-  const [format, setFormat] = useState<ExportFormat>('yolo');
+  const [format, setFormat] = useState<ExportFormat>(() => defaultFormatForProject(project.type));
   const [includeImages, setIncludeImages] = useState(true);
   const [busy, setBusy] = useState(false);
   const folderSupport = directoryPickerSupport();
+  const selectedFormat = EXPORT_FORMATS.find((item) => item.value === format) ?? EXPORT_FORMATS[0];
+
+  useEffect(() => {
+    if (version) {
+      setFormat(defaultFormatForProject(project.type));
+    }
+  }, [version, project.type]);
 
   const prepare = async () => {
     if (!version) return null;
     const allowed = new Set(version.imageIds);
     const versionImages = images.filter((image) => allowed.has(image.id));
+    if (versionImages.length === 0) {
+      throw new Error(t('versions.exportEmpty'));
+    }
     const versionAnnotations = annotations.filter((annotation) => allowed.has(annotation.imageId));
     const indexOf = new Map(versionImages.map((image, index) => [image.id, index]));
     const result = await buildExport(
@@ -563,9 +667,38 @@ function ExportDialog({
             label={t('versions.format')}
             value={format}
             onChange={setFormat}
-            options={FORMATS}
+            options={EXPORT_FORMATS.map((item) => ({ value: item.value, label: item.label }))}
           />
         </Field>
+        <div className="space-y-2 rounded-lg border border-[var(--border)] bg-[var(--surface-2)]/60 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-[var(--muted)]">
+              {t('versions.compatibleModels')}: <span className="font-medium text-[var(--fg)]">{selectedFormat.models}</span>
+            </span>
+          </div>
+          <p className="text-[11px] text-[var(--muted)]">{selectedFormat.taskNote}</p>
+          <div className="flex items-start gap-2 pt-0.5">
+            <div className="min-w-0 flex-1">
+              <p className="mb-1 text-[11px] font-medium text-[var(--muted)]">{t('versions.trainCommand')}</p>
+              <pre className="overflow-x-auto rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--fg)]">
+                {selectedFormat.snippet}
+              </pre>
+            </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="mt-5 shrink-0"
+              icon={<Copy className="size-3.5" aria-hidden />}
+              onClick={() => {
+                void copyText(selectedFormat.snippet).then((copied) =>
+                  notify({ title: copied ? t('common.copied') : t('team.copyFailed'), tone: copied ? 'success' : 'error' }),
+                );
+              }}
+            >
+              {t('common.copy')}
+            </Button>
+          </div>
+        </div>
         <Checkbox
           checked={includeImages}
           onChange={setIncludeImages}
