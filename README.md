@@ -43,6 +43,26 @@ that turns a handful of labels into a reviewable dataset.
 
 ---
 
+## Demo
+
+An end-to-end walkthrough of the redesigned Swiss Cobalt (light default) workspace on the built-in demo dataset, covering all seven steps:
+
+1. Dashboard and demo dataset: create or load the 16-image industrial parts sample.
+2. Manual annotation and focus mode: draw bounding boxes with crosshair alignment guides, step through images with `A`/`D`, and toggle focus mode with `\`.
+3. On-device few-shot Auto Label: train the classifier in a Web Worker, inspect held-out metrics, run batch predictions, and accept suggestions.
+4. Dataset health: review class balance, split counts, and jump directly to unlabeled images.
+5. Dataset versions and export: apply split/resize presets (`80/10/10`, `640x640`), freeze a version, and open the YOLO/COCO/VOC/CSV export dialog.
+6. Local model inference: run the trained model inside the browser with class-colored overlays, latency, JSON output, and a copyable JS snippet.
+7. Team sync, backup, and themes: claim and mark work done on the Team page, switch Light/Dark in Settings alongside workspace backup/restore, and return to the featured project gallery.
+
+![OpenLabel end-to-end demo](docs/assets/demo.gif)
+
+[Watch full 720p demo video (MP4, 48 s)](docs/assets/demo.mp4)
+
+Regenerate both files from the production build with `npm run build` followed by `node scripts/record-demo.mjs` (requires Playwright Chromium and `ffmpeg`).
+
+---
+
 ## Screenshots
 
 All shots are the dark theme on the demo dataset, captured from the current
@@ -300,12 +320,17 @@ source-project snapshot and does not include augmented variants.
 
 | Format | Typical contents | Best for |
 | --- | --- | --- |
-| **YOLO** | `data.yaml`, `images/{split}/`, `labels/{split}/*.txt` with normalized `class cx cy w h` | Detection training with Ultralytics-style tooling |
-| **YOLO-seg** | Polygon rows in normalized coordinates plus dataset YAML. Non-polygon geometry is converted to its bounding box with a warning. | Instance-segmentation training |
-| **COCO** | `annotations/instances_default.json` with images, categories, bounding boxes, and polygon segmentations | Tooling that consumes COCO annotations |
-| **Pascal VOC** | One XML file per variant with `bndbox` entries, plus `ImageSets/Main/` split lists | Legacy detection pipelines |
-| **CSV** | One row per annotation with image path, split, class, bbox, geometry kind, points, confidence, and source | Spreadsheets, audits, custom scripts |
-| **OpenLabel JSON** (`openlabel`) | `dataset.json` plus `README.txt`: a portable project snapshot with classes, image metadata, annotations, splits, and settings; no binary data is embedded. The document uses format tag `openlabel` and version 1. | Archival and inspection |
+| YOLO26 / YOLO11 / YOLOv8 (`yolo`) | `data.yaml`, `images/{split}/`, `labels/{split}/*.txt` with normalized `class cx cy w h` | Ultralytics YOLO26, YOLO11, YOLOv8, RT-DETR detection |
+| YOLO26-seg / YOLO11-seg (`yolo-seg`) | Polygon rows in normalized coordinates plus `data.yaml`. Non-polygon geometry converts to its bounding box with a warning. | Ultralytics instance segmentation |
+| YOLO26-pose / YOLO11-pose (`yolo-pose`) | `data.yaml` with `kpt_shape: [N, 3]`, bounding box plus normalized keypoints and visibility flags | Ultralytics pose and keypoint estimation |
+| YOLO26-cls / ImageFolder (`yolo-cls`) | `train/{class}/`, `val/{class}/`, `test/{class}/`, `data.yaml`, `classes.txt`, `manifest.csv` | Ultralytics classification, PyTorch ImageFolder, timm, ViT |
+| RF-DETR / Split COCO (`coco-splits`) | `{split}/_annotations.coco.json` alongside split images | RF-DETR, RT-DETR, Roboflow supervision |
+| COCO JSON (`coco`) | `annotations/instances_default.json` with images, categories, bounding boxes, and polygon segmentations | Detectron2, MMDetection, PyTorch torchvision |
+| Hugging Face ImageFolder (`hf-imagefolder`) | `{train,validation,test}/metadata.jsonl` (`objects.bbox`, `objects.categories`) plus `classes.json` | HF Transformers (RT-DETR, DETR, ViT) and `datasets` |
+| Apple CreateML (`createml`) | `{split}/_annotations.createml.json` with center-origin pixel coordinates | Apple Create ML and CoreML |
+| Pascal VOC (`voc`) | One XML file per variant with 1-based `bndbox` entries, plus `ImageSets/Main/` split lists | Faster R-CNN, SSD, legacy detection pipelines |
+| CSV (`csv`) | One row per annotation with image path, split, class, bbox, geometry kind, points, confidence, and source | TensorFlow, Vertex AI, Pandas, custom scripts |
+| OpenLabel JSON (`openlabel`) | `dataset.json` plus `README.txt`: lossless project snapshot without binary blobs | Archival and inspection |
 
 Exports report warnings for unknown classes, zero-size geometry, degenerate
 polygons, and failed image rendering. A format that cannot represent a
