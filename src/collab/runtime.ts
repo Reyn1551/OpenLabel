@@ -227,6 +227,7 @@ export function ensureCollab(projectId: string): Promise<CollabRuntime> {
     };
     if (typeof window !== 'undefined') {
       window.addEventListener('pagehide', onPageHide);
+      window.addEventListener('beforeunload', onPageHide);
     }
 
     /**
@@ -434,6 +435,7 @@ export function ensureCollab(projectId: string): Promise<CollabRuntime> {
         unsubOffline();
         if (typeof window !== 'undefined') {
           window.removeEventListener('pagehide', onPageHide);
+          window.removeEventListener('beforeunload', onPageHide);
         }
         bridge.stop();
         session.detach();

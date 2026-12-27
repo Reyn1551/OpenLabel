@@ -204,8 +204,9 @@ test('claimed batch is locked from other annotators until released or peer leave
   await expect(page.getByText(/Locked by/i)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole('button', { name: 'Mark done' })).toBeDisabled();
 
-  // Tab 1 goes back to Team; when worker closes their tab (pagehide), unfinished claims auto-release.
-  await page.goto(`${projectUrl}/team`);
+  // Tab 1 goes back to Team; when worker closes their tab (pagehide or disconnect timeout), unfinished claims auto-release.
+  await page.getByRole('link', { name: 'Team' }).click();
+  await expect(page.getByRole('heading', { name: 'Team' })).toBeVisible();
   await worker.close();
   await expect(
     page.getByText('Unassigned').locator('..').getByText('16', { exact: true }),
