@@ -87,6 +87,34 @@ class AutoLabelClient {
     }
   }
 
+  private async decodeForFallback(images: WorkerImageInput[]): Promise<WorkerImageInput[]> {
+    const out: WorkerImageInput[] = [];
+    for (const input of images) {
+      if (input.rgba) {
+        out.push(input);
+        continue;
+      }
+      const bitmap = await createImageBitmap(input.blob);
+      const longSide = Math.max(bitmap.width, bitmap.height);
+      const scale = Math.min(1, 768 / longSide);
+      const width = Math.max(1, Math.round(bitmap.width * scale));
+      const height = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) {
+        bitmap.close();
+        throw new Error('Canvas 2D is unavailable in this browser.');
+      }
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      const { data } = ctx.getImageData(0, 0, width, height);
+      bitmap.close();
+      out.push({ ...input, rgba: { data, width, height, scale } });
+    }
+    return out;
+  }
+
   private start<T>(request: WorkerRequest, onProgress?: (progress: JobProgress) => void): JobHandle<T> {
     const worker = this.ensureWorker();
     const { promise, resolve, reject } = Promise.withResolvers<T>();
@@ -95,7 +123,27 @@ class AutoLabelClient {
       reject,
       onProgress,
     });
-    worker.postMessage(request);
+    const needsFallbackDecode =
+      typeof OffscreenCanvas === 'undefined' &&
+      typeof document !== 'undefined' &&
+      (request.type === 'train' || request.type === 'predict');
+    if (needsFallbackDecode) {
+      void this.decodeForFallback(request.images)
+        .then((images) => {
+          if (this.jobs.has(request.jobId)) {
+            worker.postMessage({ ...request, images });
+          }
+        })
+        .catch((error) => {
+          const job = this.jobs.get(request.jobId);
+          if (job) {
+            this.jobs.delete(request.jobId);
+            job.reject(error instanceof Error ? error : new Error(String(error)));
+          }
+        });
+    } else {
+      worker.postMessage(request);
+    }
     return {
       promise,
       cancel: () => worker.postMessage({ type: 'cancel', jobId: request.jobId }),

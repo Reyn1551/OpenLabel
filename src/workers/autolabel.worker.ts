@@ -39,6 +39,16 @@ function progress(jobId: string, message: Omit<ProgressMessage, 'type' | 'jobId'
 
 /** Decodes an image to working-resolution RGBA without touching the DOM. */
 async function toWorkingImage(input: WorkerImageInput): Promise<TrainImage> {
+  if (input.rgba) {
+    return {
+      id: input.id,
+      name: input.name,
+      width: input.rgba.width,
+      height: input.rgba.height,
+      data: input.rgba.data,
+      scale: input.rgba.scale,
+    };
+  }
   const bitmap = await createImageBitmap(input.blob);
   const longSide = Math.max(bitmap.width, bitmap.height);
   const scale = Math.min(1, 768 / longSide);

@@ -165,27 +165,56 @@ export async function ensureProjectShell(input: {
   return project;
 }
 
+function materializeBlob(
+  bytes: ArrayBuffer | undefined,
+  type: string | undefined,
+  legacy: Blob | undefined,
+  fallbackType: string,
+): Blob | undefined {
+  if (bytes) return new Blob([bytes], { type: type || fallbackType });
+  return legacy;
+}
+
 export async function getImageBlob(id: string): Promise<Blob | undefined> {
   const db = await getDB();
   const record = await db.get('blobs', id);
-  return record?.blob;
+  if (!record) return undefined;
+  return materializeBlob(record.blobBytes, record.blobType, record.blob, 'image/png');
 }
 
 export async function getImageThumb(id: string): Promise<Blob | undefined> {
   const db = await getDB();
   const record = await db.get('blobs', id);
-  return record?.thumb;
+  if (!record) return undefined;
+  return materializeBlob(record.thumbBytes, record.thumbType, record.thumb, 'image/webp');
 }
 
 export async function putImages(
   images: { meta: ImageMeta; blob: Blob; thumb: Blob }[],
 ): Promise<void> {
   if (images.length === 0) return;
+  // Convert Blobs to ArrayBuffers before opening the IDB transaction so
+  // WebKit/Safari never fails with "Error preparing Blob/File data".
+  const prepared = await Promise.all(
+    images.map(async (item) => ({
+      meta: item.meta,
+      blobBytes: await item.blob.arrayBuffer(),
+      blobType: item.blob.type || item.meta.mime || 'image/png',
+      thumbBytes: await item.thumb.arrayBuffer(),
+      thumbType: item.thumb.type || 'image/webp',
+    })),
+  );
   const db = await getDB();
   const tx = db.transaction(['images', 'blobs'], 'readwrite');
-  for (const item of images) {
+  for (const item of prepared) {
     tx.objectStore('images').put(item.meta);
-    tx.objectStore('blobs').put({ id: item.meta.id, blob: item.blob, thumb: item.thumb });
+    tx.objectStore('blobs').put({
+      id: item.meta.id,
+      blobBytes: item.blobBytes,
+      blobType: item.blobType,
+      thumbBytes: item.thumbBytes,
+      thumbType: item.thumbType,
+    });
   }
   await tx.done;
 }

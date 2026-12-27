@@ -7,6 +7,13 @@ export interface WorkerImageInput {
   width: number;
   height: number;
   blob: Blob;
+  /** Pre-decoded working-resolution RGBA for browsers without OffscreenCanvas in workers. */
+  rgba?: {
+    data: Uint8ClampedArray;
+    width: number;
+    height: number;
+    scale: number;
+  };
 }
 
 export interface TrainRequest {

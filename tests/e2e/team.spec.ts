@@ -76,6 +76,14 @@ test('two separate devices pair with a link and share the dataset', async ({ bro
   const alicePage = await alice.newPage();
   const bobPage = await bob.newPage();
 
+  await alicePage.goto('/');
+  const hasWebRtc = await alicePage.evaluate(() => typeof RTCPeerConnection === 'function');
+  if (!hasWebRtc) {
+    await alice.close();
+    await bob.close();
+    test.skip(true, 'RTCPeerConnection is unavailable in this browser binary');
+  }
+
   const studioUrl = await loadDemo(alicePage);
   const projectUrl = studioUrl.replace(/\/annotate$/, '');
   await alicePage.goto(`${projectUrl}/team`);

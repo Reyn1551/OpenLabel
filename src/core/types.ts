@@ -135,8 +135,14 @@ export interface ImageMeta {
 
 export interface ImageBlob {
   id: string;
-  blob: Blob;
-  thumb: Blob;
+  /** Legacy Blob fields kept readable for existing local databases. */
+  blob?: Blob;
+  thumb?: Blob;
+  /** Raw byte fields avoid WebKit/Safari IndexedDB Blob serialization errors. */
+  blobBytes?: ArrayBuffer;
+  blobType?: string;
+  thumbBytes?: ArrayBuffer;
+  thumbType?: string;
 }
 
 export interface Batch {

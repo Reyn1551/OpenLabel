@@ -386,20 +386,19 @@ export async function exportWorkspaceSnapshot(): Promise<{
   let totalRawBytes = 0;
   let omittedBlobs = 0;
   for (const entry of rawBlobs) {
-    const entrySize = (entry.blob?.size ?? 0) + (entry.thumb?.size ?? 0);
+    const blobBuf = entry.blobBytes ?? (entry.blob ? await entry.blob.arrayBuffer() : null);
+    if (!blobBuf) continue;
+    const thumbBuf = entry.thumbBytes ?? (entry.thumb ? await entry.thumb.arrayBuffer() : blobBuf);
+    const entrySize = blobBuf.byteLength + thumbBuf.byteLength;
     if (totalRawBytes + entrySize > MAX_EMBEDDED_BLOB_BYTES) {
       omittedBlobs += 1;
       continue;
     }
-    const [blobBuf, thumbBuf] = await Promise.all([
-      entry.blob.arrayBuffer(),
-      (entry.thumb ?? entry.blob).arrayBuffer(),
-    ]);
     totalRawBytes += entrySize;
     blobs.push({
       id: entry.id,
-      mime: entry.blob.type || 'image/png',
-      thumbMime: (entry.thumb ?? entry.blob).type || 'image/png',
+      mime: entry.blobType || entry.blob?.type || 'image/png',
+      thumbMime: entry.thumbType || entry.thumb?.type || entry.blobType || entry.blob?.type || 'image/png',
       data: bytesToBase64(new Uint8Array(blobBuf)),
       thumbData: bytesToBase64(new Uint8Array(thumbBuf)),
     });
@@ -437,10 +436,20 @@ export async function importWorkspaceSnapshot(file: File): Promise<RestoreSummar
   for (const version of snapshot.versions) tx.objectStore('versions').put(version);
   for (const model of snapshot.models) tx.objectStore('models').put(model);
   for (const blobEntry of snapshot.blobs) {
+    const blobBytes = blobEntry.data.buffer.slice(
+      blobEntry.data.byteOffset,
+      blobEntry.data.byteOffset + blobEntry.data.byteLength,
+    ) as ArrayBuffer;
+    const thumbBytes = blobEntry.thumbData.buffer.slice(
+      blobEntry.thumbData.byteOffset,
+      blobEntry.thumbData.byteOffset + blobEntry.thumbData.byteLength,
+    ) as ArrayBuffer;
     const record: ImageBlob = {
       id: blobEntry.id,
-      blob: new Blob([blobEntry.data as BlobPart], { type: blobEntry.mime }),
-      thumb: new Blob([blobEntry.thumbData as BlobPart], { type: blobEntry.thumbMime }),
+      blobBytes,
+      blobType: blobEntry.mime,
+      thumbBytes,
+      thumbType: blobEntry.thumbMime,
     };
     tx.objectStore('blobs').put(record);
   }
